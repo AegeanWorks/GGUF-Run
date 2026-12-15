@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797362653.66543,
-    "completed_head": "f5908fc4ce35077a682dd67464c8b908c88a6212",
-    "completed_tree": "3052b411113da2f75ac65cbe8d9501d067a325f1",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797369829.14335,
+    "lease_until": 1797370017.28056,
     "owner": "antigravity:1ca9357d",
     "started_by": "antigravity:1ca9357d",
-    "status": "completed",
-    "task_id": "T2",
-    "updated_at": 1797362629.14335,
+    "status": "in_progress",
+    "task_id": "T3",
+    "updated_at": 1797362817.28056,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -147,6 +144,48 @@
       "task_id": "T2",
       "timestamp": 1797362653.66543,
       "timestamp_str": "2026-12-15 22:24:13"
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "description": "[1/4] Add model type classification (local GGUF metadata + cached Hugging Face Hub enrichment), Type column in aligned table, verify seeded demo & gates, review brand media, and publish via AIKit",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Users immediately see whether each GGUF is chat, code, vision, reason, embed, image, or audio with cached HF data and offline resilience, and project is published cleanly via AIKit",
+        "mitigation": "Strict 2.5s HTTP timeouts with silent offline fallback and --no-hf switch; bounded thread pool; atomic UTF-8 JSON cache; unit tests mock HTTP completely",
+        "risks": "Contract: table width and JSON schema add model_type; Dependency: Hugging Face API may be offline or rate-limited; Concurrency: parallel HTTP requests; State: HF cache file atomicity",
+        "why": "User requested listing model type with Hugging Face metadata enrichment, seed verification, and proper AIKit publishing"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "02edd9d26ae1f3d5ca69c107e398a4574b435dc7e129d8c27b404559d1add5fb",
+      "status": "in_progress",
+      "task_id": "T3",
+      "timestamp": 1797362690.98418,
+      "timestamp_str": "2026-12-15 22:24:50",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "checklists": "passed",
+      "description": "[4/4] Added model type classification + cached Hugging Face lookup, verified seeded demo & 17 tests, approved & applied brand media, 6/6 AIKit gates passed",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T3",
+      "timestamp": 1797362817.28056,
+      "timestamp_str": "2026-12-15 22:26:57",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1

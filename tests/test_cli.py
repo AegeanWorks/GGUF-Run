@@ -74,6 +74,7 @@ class TestCli(unittest.TestCase):
                 "--config", str(cfg_file),
                 "--models-dir", str(self.tmp_dir),
                 "--ctx", "8k",
+                "--no-hf",
                 "--list",
                 "--json",
             ])
@@ -82,6 +83,7 @@ class TestCli(unittest.TestCase):
         self.assertEqual(data["ctx"], 8192)
         self.assertEqual(len(data["models"]), 1)
         self.assertEqual(data["models"][0]["name"], "Tiny Llama 1B")
+        self.assertEqual(data["models"][0]["model_type"], "chat")
         self.assertEqual(data["models"][0]["quantization"], "Q4_K_M")
         self.assertTrue(data["models"][0]["exact_kv"])
 

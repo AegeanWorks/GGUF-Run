@@ -1,0 +1,73 @@
+"""Unit tests for model type classification and cached Hugging Face lookup."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from gguf_run.gguf_meta import GgufMetadata, classify_model_type, extract_hf_repo_id
+from gguf_run.hf_lookup import HfModelInfo, enrich_models_with_hf
+
+
+class TestHfLookupAndModelTypes(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp_dir = Path(self._tmp.name)
+
+    def test_extract_hf_repo_id(self) -> None:
+        self.assertEqual(
+            extract_hf_repo_id("https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"),
+            "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+        )
+        self.assertIsNone(extract_hf_repo_id("https://example.com/model"))
+        self.assertIsNone(extract_hf_repo_id(None))
+
+    def test_classify_model_type_from_headers_and_hf_pipeline(self) -> None:
+        self.assertEqual(classify_model_type("Qwen2.5 Coder 7B"), "code")
+        self.assertEqual(classify_model_type("Qwen3-VL-8B-Instruct"), "vision")
+        self.assertEqual(classify_model_type("DeepSeek-R1-Distill-Qwen-7B"), "reason")
+        self.assertEqual(classify_model_type("nomic-embed-text-v1.5"), "embed")
+        self.assertEqual(classify_model_type("flux-abliterated-v2"), "image")
+        self.assertEqual(classify_model_type("Kokoro-82M"), "audio")
+        self.assertEqual(classify_model_type("Llama 3.2 3B Instruct"), "chat")
+        self.assertEqual(
+            classify_model_type("Generic Model", pipeline_tag="image-text-to-text"),
+            "vision",
+        )
+
+    def test_enrich_models_uses_and_persists_cache(self) -> None:
+        cache_file = self.tmp_dir / "hf_cache.json"
+        meta = GgufMetadata(
+            path=self.tmp_dir / "demo-model-Q4_K_M.gguf",
+            file_size_bytes=1024,
+            display_name="Demo Vision Model",
+            model_type="chat",
+        )
+        fake_info = HfModelInfo(
+            repo_id="org/Demo-Vision-Model",
+            pipeline_tag="image-text-to-text",
+            model_type="vision",
+            tags=("vision", "gguf"),
+        )
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", return_value=fake_info) as mock_fetch:
+            first = enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+            self.assertEqual(mock_fetch.call_count, 1)
+            self.assertEqual(first[0].model_type, "vision")
+            self.assertEqual(first[0].hf_repo, "org/Demo-Vision-Model")
+            self.assertTrue(cache_file.is_file())
+
+            # Second run must hit cache without calling HF API again
+            second = enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+            self.assertEqual(mock_fetch.call_count, 1)
+            self.assertEqual(second[0].model_type, "vision")
+
+        raw = json.loads(cache_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(raw), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

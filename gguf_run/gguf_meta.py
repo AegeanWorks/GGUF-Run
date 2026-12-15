@@ -101,7 +101,71 @@ _WANTED_EXACT = frozenset({
     "general.name",
     "general.file_type",
     "general.quantization_version",
+    "general.repo_url",
+    "general.base_model.0.repo_url",
+    "general.url",
+    "general.type",
+    "general.basename",
 })
+
+_HF_REPO_RE = re.compile(
+    r"huggingface\.co/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+    re.IGNORECASE,
+)
+
+
+def extract_hf_repo_id(url: Optional[str]) -> Optional[str]:
+    """Extract 'owner/repo' from a Hugging Face URL if present."""
+    if not url:
+        return None
+    match = _HF_REPO_RE.search(url)
+    if not match:
+        return None
+    return match.group(1).rstrip("/")
+
+
+def classify_model_type(
+    name: str,
+    architecture: Optional[str] = None,
+    filename: str = "",
+    pipeline_tag: Optional[str] = None,
+    tags: tuple[str, ...] = (),
+) -> str:
+    """Classify a GGUF model into a concise role: chat, code, vision, reason, embed, image, audio."""
+    pipe = (pipeline_tag or "").strip().lower()
+    if pipe in ("image-text-to-text", "visual-question-answering", "image-to-text"):
+        return "vision"
+    if pipe in ("text-to-image", "image-to-image"):
+        return "image"
+    if pipe in ("feature-extraction", "sentence-similarity"):
+        return "embed"
+    if pipe in ("text-to-speech", "text-to-audio", "automatic-speech-recognition"):
+        return "audio"
+
+    arch = (architecture or "").strip().lower()
+    if any(tok in arch for tok in ("flux", "sd3", "sdxl", "diffusion", "qwen_image")):
+        return "image"
+    if any(tok in arch for tok in ("vl", "llava", "clip", "siglip", "pixtral", "vision")):
+        return "vision"
+    if any(tok in arch for tok in ("bert", "nomic", "bge", "e5", "embed")):
+        return "embed"
+    if any(tok in arch for tok in ("whisper", "kokoro", "musicgen", "bark", "tts", "audio")):
+        return "audio"
+
+    blob = " ".join([name, filename, arch, " ".join(tags)]).lower()
+    if any(tok in blob for tok in ("flux", "qwen-image", "qwen_image", "sdxl", "stable-diffusion", "text-to-image")):
+        return "image"
+    if any(tok in blob for tok in ("kokoro", "musicgen", "whisper", "tts", "text-to-speech", "audio")):
+        return "audio"
+    if any(tok in blob for tok in ("embed", "bge-", "e5-", "rerank", "nomic-embed")):
+        return "embed"
+    if re.search(r"(^|[-_\s.])(vl|vlm|vision|llava|pixtral|multimodal)($|[-_\s.0-9])", blob):
+        return "vision"
+    if any(tok in blob for tok in ("coder", "codellama", "starcoder", "deepseek-coder", "code", "coding")):
+        return "code"
+    if re.search(r"(^|[-_\s.])(r1|qwq|reason|reasoning|think|thinking)($|[-_\s.])", blob):
+        return "reason"
+    return "chat"
 
 
 @dataclass(frozen=True)
@@ -113,6 +177,8 @@ class GgufMetadata:
     display_name: str
     architecture: Optional[str] = None
     quantization: Optional[str] = None
+    model_type: str = "chat"
+    hf_repo: Optional[str] = None
     block_count: Optional[int] = None
     context_length: Optional[int] = None
     embedding_length: Optional[int] = None
@@ -250,6 +316,7 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
         file_size_bytes=file_size,
         display_name=path.stem,
         quantization=fallback_quant,
+        model_type=classify_model_type(path.stem, filename=path.name),
         header_parsed=False,
     )
     if not path.is_file() or file_size < 24:
@@ -304,12 +371,28 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
     if not quant:
         quant = fallback_quant
 
+    hf_repo = None
+    for url_key in ("general.repo_url", "general.base_model.0.repo_url", "general.url"):
+        raw_url = kv.get(url_key)
+        if isinstance(raw_url, str):
+            hf_repo = extract_hf_repo_id(raw_url)
+            if hf_repo:
+                break
+
+    model_type = classify_model_type(
+        display_name,
+        architecture=arch_str,
+        filename=path.name,
+    )
+
     return GgufMetadata(
         path=path,
         file_size_bytes=file_size,
         display_name=display_name,
         architecture=arch_str,
         quantization=quant,
+        model_type=model_type,
+        hf_repo=hf_repo,
         block_count=_arch_int("block_count"),
         context_length=_arch_int("context_length"),
         embedding_length=_arch_int("embedding_length"),

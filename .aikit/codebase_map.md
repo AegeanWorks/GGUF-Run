@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `16`
-- **Total Classes**: `10`
-- **Total Top-Level Functions**: `62`
-- **Total Class Methods**: `23`
-- **Total Source Lines**: `2487`
+- **Total Python Modules**: `18`
+- **Total Classes**: `12`
+- **Total Top-Level Functions**: `72`
+- **Total Class Methods**: `27`
+- **Total Source Lines**: `2875`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`16` module(s))
+- **Indexed**: python (`18` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `604` lines
+**Size**: `613` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -130,7 +130,7 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `324` lines
+**Size**: `407` lines
 
 **Classes:**
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
@@ -140,6 +140,8 @@
 - `class _StopHeaderScan` - *Raised when hitting huge tokenizer string arrays after architecture keys.*
 
 **Functions:**
+- `def extract_hf_repo_id(url)` - *Extract 'owner/repo' from a Hugging Face URL if present.*
+- `def classify_model_type(name, architecture, filename, pipeline_tag, tags)` - *Classify a GGUF model into a concise role: chat, code, vision, reason, embed, image, audio.*
 - `def _read_exact(stream, size)`
 - `def _read_u64(stream)`
 - `def _read_u32(stream)`
@@ -170,6 +172,26 @@
 - `def _detect_vram_nvidia_smi()`
 - `def _detect_vram_windows_perf(total_vram_gb)` - *Query live dedicated GPU usage via Windows performance counters.*
 - `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
+
+---
+
+### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
+> *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
+
+**Size**: `221` lines
+
+**Classes:**
+- `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
+
+**Functions:**
+- `def default_hf_cache_path()`
+- `def _load_cache(cache_path)`
+- `def _clean_search_query(meta)` - *Build a concise HF search query from a model name, skipping random hashes.*
+- `def _http_get_json(url, timeout)`
+- `def _info_from_hf_record(record, meta)`
+- `def fetch_hf_model_info(meta, *, timeout)` - *Query Hugging Face Hub API for a GGUF model (direct repo_id or search fallback).*
+- `def _cache_key(meta)`
+- `def enrich_models_with_hf(models, *, enabled, cache_path, timeout, max_lookups)` - *Enrich discovered GGUF models with cached Hugging Face Hub metadata.*
 
 ---
 
@@ -206,7 +228,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `141` lines
+**Size**: `143` lines
 
 **Classes:**
 - `class TestCli`
@@ -262,5 +284,19 @@
 **Functions:**
 - `def _pack_gguf_str(text)`
 - `def build_synthetic_gguf(kv_items, pad_bytes)` - *Build a valid minimal GGUF v3 binary payload for testing.*
+
+---
+
+### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
+> *Unit tests for model type classification and cached Hugging Face lookup.*
+
+**Size**: `73` lines
+
+**Classes:**
+- `class TestHfLookupAndModelTypes`
+  - Method `.setUp()`
+  - Method `.test_extract_hf_repo_id()`
+  - Method `.test_classify_model_type_from_headers_and_hf_pipeline()`
+  - Method `.test_enrich_models_uses_and_persists_cache()`
 
 ---

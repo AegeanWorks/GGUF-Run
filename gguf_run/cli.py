@@ -17,6 +17,7 @@ from gguf_run.discovery import discover_gguf_models, find_llama_server, suggest_
 from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
+from gguf_run.hf_lookup import enrich_models_with_hf
 from gguf_run.server import get_server_status, start_server, stop_server
 
 
@@ -161,7 +162,7 @@ def format_models_table(
         f"Discovered {len(rows)} GGUF model(s)  (estimated VRAM at ctx={ctx}):",
     ]
     header = (
-        f"  {'#':<{num_col_w}} {'Model':<36} {'Quant':<8} "
+        f"  {'#':<{num_col_w}} {'Model':<34} {'Type':<7} {'Quant':<8} "
         f"{'Size':>7} {'VRAM~':>7} {'MaxCtx':>7}  {'Fit'}"
     )
     lines.append(header)
@@ -173,14 +174,15 @@ def format_models_table(
         label = meta.display_name
         if name_counts.get(meta.display_name.lower(), 0) > 1 and meta.path.parent.name:
             label = f"{label} ({meta.path.parent.name})"
-        name_cell = _truncate(label, 36)
+        name_cell = _truncate(label, 34)
+        type_cell = _truncate(meta.model_type or "chat", 7)
         quant_cell = _truncate(meta.quantization or "-", 8)
         size_cell = f"{fit.weights_gb:.1f}G"
         vram_prefix = "" if fit.exact_kv else "~"
         vram_cell = f"{vram_prefix}{fit.total_gb:.1f}G"
         max_ctx_cell = format_ctx(fit.max_fit_context)
         lines.append(
-            f" {marker}{num_cell:<{num_col_w}} {name_cell:<36} {quant_cell:<8} "
+            f" {marker}{num_cell:<{num_col_w}} {name_cell:<34} {type_cell:<7} {quant_cell:<8} "
             f"{size_cell:>7} {vram_cell:>7} {max_ctx_cell:>7}  {fit.status_label}"
         )
     return lines
@@ -288,6 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip optional OpenCode / T3 Code config sync.",
     )
     parser.add_argument(
+        "--no-hf",
+        action="store_true",
+        help="Skip online Hugging Face Hub metadata lookup (use local cache and headers only).",
+    )
+    parser.add_argument(
         "--no-wait",
         action="store_true",
         help="Return immediately without waiting for /health readiness.",
@@ -385,7 +392,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
     hw = detect_hardware(llama_path)
-    models = discover_gguf_models(dirs)
+    models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=not args.no_hf)
     rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
 
     if args.list:
@@ -405,6 +412,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     {
                         "name": m.display_name,
                         "path": str(m.path),
+                        "model_type": m.model_type,
+                        "hf_repo": m.hf_repo,
                         "architecture": m.architecture,
                         "quantization": m.quantization,
                         "size_gb": f.weights_gb,
@@ -478,7 +487,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if picked:
                     cfg = _save_selected_models_dir(cfg, Path(picked), args.config)
                     dirs = [Path(d) for d in cfg.models_dirs]
-                    models = discover_gguf_models(dirs)
+                    models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=not args.no_hf)
                     rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
                 else:
                     print("  No folder selected.")
@@ -486,7 +495,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if choice.lower() in ("p", "path", "dir"):
                 cfg = _prompt_models_dirs(cfg, args.config)
                 dirs = [Path(d) for d in cfg.models_dirs]
-                models = discover_gguf_models(dirs)
+                models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=not args.no_hf)
                 rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
                 continue
             if not choice and default_idx is not None:

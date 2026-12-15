@@ -1,0 +1,48 @@
+{
+  "assets": {
+    "logo": {
+      "commit": "",
+      "generated_at": "2026-12-15T22:16:06",
+      "generator": "aikit",
+      "path": "assets/logo.svg",
+      "review": {
+        "method": "structural",
+        "notes": "Verified 512x512 SVG logo with network motif, GR monogram, accessible title/desc, and high-contrast dark purple palette",
+        "reviewed_at": "2026-12-15T22:26:44",
+        "reviewer": "agent:antigravity-1ca9357d",
+        "score": 90,
+        "status": "approved"
+      },
+      "status": "approved"
+    },
+    "social_preview": {
+      "commit": "",
+      "generated_at": "2026-12-15T22:16:06",
+      "generator": "aikit",
+      "path": "assets/social-preview.svg",
+      "review": {
+        "method": "structural",
+        "notes": "Verified 1280x640 SVG social preview with accurate title, description, tags, and clean layout",
+        "reviewed_at": "2026-12-15T22:26:44",
+        "reviewer": "agent:antigravity-1ca9357d",
+        "score": 90,
+        "status": "approved"
+      },
+      "status": "approved"
+    }
+  },
+  "has_ui": false,
+  "layout": "left",
+  "motif": "network",
+  "name": "gguf-run",
+  "palette": [
+    "#0b0712",
+    "#2b1230",
+    "#a466f5",
+    "#f58ebb"
+  ],
+  "repo": "Gguf-Run",
+  "schema": 1,
+  "screenshots": [],
+  "ui_kind": "library"
+}
