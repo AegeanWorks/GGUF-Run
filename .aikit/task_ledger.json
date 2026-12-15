@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797365453.922,
+    "completed_head": "d9fc13274d9a1c7d31bbe3399381fc3406f0d46f",
+    "completed_tree": "933fc4457ea9ed8b0a7427d269585b1c29309e53",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797372646.47262,
     "owner": "antigravity:1ca9357d",
     "started_by": "antigravity:1ca9357d",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T8",
     "updated_at": 1797365446.47262,
     "workspaces": [
@@ -17,30 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "description": "[1/3] Fix browse ('b') auto-continue flow, case-insensitive/symlink-safe recursive subfolder discovery, and exact table column alignment",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Pixel-aligned columns across exact/estimated VRAM rows, instant auto-continue after picking a folder with 'b', and reliable recursive subfolder + symlinked GGUF discovery with duplicate disambiguation",
-        "mitigation": "Track visited resolved directories in os.walk; pre-format fixed-width ASCII cells verified by unit tests; atomic config save",
-        "risks": "Contract: CLI table width changes; Dependency: none; Concurrency: symlink loops during os.walk; State: config overwrite on folder change",
-        "why": "User reported column misalignment in model table, browse flow UX friction, and subfolder scanning expectations"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "9865c0b1f079a98116c845dab51ba66340b39e87d3ef2b11e378f096fc15e386",
-      "status": "in_progress",
-      "task_id": "T2",
-      "timestamp": 1797362561.00674,
-      "timestamp_str": "2026-12-15 22:22:41",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "antigravity:1ca9357d",
       "checklists": "passed",
@@ -417,6 +396,23 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T8' completed successfully.",
+      "head": "d9fc13274d9a1c7d31bbe3399381fc3406f0d46f",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T8",
+      "timestamp": 1797365453.922,
+      "timestamp_str": "2026-12-15 23:10:53"
     }
   ],
   "version": 1
