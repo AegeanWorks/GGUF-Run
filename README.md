@@ -11,11 +11,11 @@ Zero-friction CLI launcher for `llama-server` with GGUF auto-discovery and live 
 ## ⚡ 30-Second Cold-Start Quick Reference
 
 - **Runtime Prerequisites**: Python 3.9 or newer (standard library only, zero `pip` dependencies) and a `llama-server` binary (on `PATH`, or installed via LM Studio / [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)).
-- **Quick Launch**:
-  - **Windows**: Double-click `start.bat` (or run `python -m gguf_run`)
-  - **macOS**: Double-click `start.command` (or run `python3 -m gguf_run`)
-  - **Linux**: Run `./start.sh` (or `python3 -m gguf_run`)
-  - **Optional install**: `pip install -e .` to run `gguf-run` from anywhere
+- **Quick Launch (Native Desktop GUI)**:
+  - **Windows**: Double-click `start.bat` (opens the instant dark-mode GUI with no console window, or run `python -m gguf_run --gui` / `--cli`)
+  - **macOS**: Double-click `start.command` (or run `python3 -m gguf_run --gui`)
+  - **Linux**: Run `./start.sh` (or `python3 -m gguf_run --gui`)
+  - **Optional install**: `pip install -e .` to run `gguf-run --gui` or `gguf-run` from anywhere
 - **Canonical Regression Shield Gate**:
 ```bash
 python -m unittest discover -s tests
@@ -65,6 +65,7 @@ gguf-run/
 │   ├── server.py             <- detached llama-server lifecycle & /health check
 │   ├── client_sync.py        <- OpenCode / T3 Code 1-click bridge & auto-sync
 │   ├── tui.py                <- ASCII art banner, ANSI styling & in-place screen redraw
+│   ├── gui.py                <- instant-launch dark-mode native desktop GUI (`--gui`)
 │   ├── settings_menu.py      <- first-run setup, main menu & settings menu
 │   └── cli.py                <- interactive & scriptable CLI
 ├── tests/                    <- unittest suite (unit + integration)

@@ -9,7 +9,7 @@ else
   echo "Python 3.9+ is required." >&2
   exit 1
 fi
-"$PY" -m gguf_run --interactive "$@"
+"$PY" -m gguf_run --gui "$@"
 ERR=$?
 if [ "$ERR" -ne 0 ] && [ -t 0 ]; then
   echo ""

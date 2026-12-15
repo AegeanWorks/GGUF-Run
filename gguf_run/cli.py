@@ -353,10 +353,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Open llama-server's built-in Web UI in your browser once ready.",
     )
     parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch the instant dark-mode native desktop GUI (falls back to CLI if unavailable).",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Force terminal interactive CLI mode instead of desktop GUI.",
+    )
+    parser.add_argument(
         "--interactive",
         "-i",
         action="store_true",
-        help="Run the interactive model & context picker.",
+        help="Run the interactive terminal model & context picker.",
     )
     parser.add_argument(
         "--settings",
@@ -437,6 +447,20 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print("No tracked llama-server running (use --stop --stop-all to stop unmanaged instances).")
         return 0
+
+    if args.gui and not args.cli:
+        try:
+            from gguf_run.gui import launch_gui
+
+            return launch_gui(
+                config_path=args.config,
+                models_dirs_override=args.models_dirs,
+                llama_server_override=args.llama_server,
+                no_hf=args.no_hf,
+            )
+        except RuntimeError as exc:
+            print(f"Notice: {exc}; falling back to interactive CLI.", file=sys.stderr)
+            args.interactive = True
 
     if args.settings:
         run_settings_menu(

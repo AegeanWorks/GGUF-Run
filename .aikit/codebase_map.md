@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `22`
+- **Total Python Modules**: `23`
 - **Total Classes**: `15`
-- **Total Top-Level Functions**: `102`
-- **Total Class Methods**: `42`
-- **Total Source Lines**: `4539`
+- **Total Top-Level Functions**: `105`
+- **Total Class Methods**: `43`
+- **Total Source Lines**: `5353`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`22` module(s))
+- **Indexed**: python (`23` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `912` lines
+**Size**: `936` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -161,10 +161,22 @@
 
 ---
 
+### [`gguf_run/gui.py`](gguf_run/gui.py)
+> *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
+
+**Size**: `775` lines
+
+**Functions:**
+- `def format_ctx_short(tokens)`
+- `def parse_ctx_text(raw)`
+- `def launch_gui(*, config_path, models_dirs_override, llama_server_override, no_hf)` - *Launch the native desktop GUI. Returns exit code (0 on clean close).*
+
+---
+
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `242` lines
+**Size**: `249` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
@@ -172,7 +184,7 @@
 **Functions:**
 - `def parse_llama_list_devices(output)` - *Parse `llama-server --list-devices` output and return the largest GPU.*
 - `def _run_capture(argv, timeout)`
-- `def _detect_ram_windows()`
+- `def _detect_ram_windows()` - *Read total and available physical RAM via Win32 GlobalMemoryStatusEx (<0.1ms).*
 - `def _detect_ram_linux()`
 - `def _detect_ram_macos()`
 - `def _detect_vram_nvidia_smi()`
@@ -278,7 +290,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `143` lines
+**Size**: `151` lines
 
 **Classes:**
 - `class TestCli`
@@ -288,6 +300,7 @@
   - Method `.test_resolve_model_choice()`
   - Method `.test_table_columns_align_across_exact_and_estimated_vram()`
   - Method `.test_browse_option_auto_continues_immediately()`
+  - Method `.test_gui_helper_ctx_parsing()`
 
 ---
 

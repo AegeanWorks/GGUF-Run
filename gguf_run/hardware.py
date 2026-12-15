@@ -58,18 +58,31 @@ def _run_capture(argv: list[str], timeout: float = 5.0) -> Optional[str]:
 
 
 def _detect_ram_windows() -> tuple[float, float]:
-    ps_cmd = (
-        "$os = Get-CimInstance Win32_OperatingSystem; "
-        "Write-Output ($os.TotalVisibleMemorySize.ToString() + ',' + $os.FreePhysicalMemory.ToString())"
-    )
-    out = _run_capture(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0)
-    if out:
-        for line in out.splitlines():
-            parts = line.strip().split(",")
-            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                total_gb = round(int(parts[0]) / (1024.0 * 1024.0), 2)
-                free_gb = round(int(parts[1]) / (1024.0 * 1024.0), 2)
-                return total_gb, free_gb
+    """Read total and available physical RAM via Win32 GlobalMemoryStatusEx (<0.1ms)."""
+    try:
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_uint32),
+                ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64),
+                ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64),
+                ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64),
+                ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            total_gb = round(status.ullTotalPhys / (1024.0 ** 3), 2)
+            free_gb = round(status.ullAvailPhys / (1024.0 ** 3), 2)
+            return total_gb, free_gb
+    except (AttributeError, OSError, ImportError):
+        return 0.0, 0.0
     return 0.0, 0.0
 
 
@@ -213,12 +226,6 @@ def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
             if parsed:
                 gpu_name, total_vram, free_vram = parsed
                 source = "llama-server"
-                if sys_name == "windows":
-                    # On Vulkan Windows, --list-devices free MiB can reflect heap total;
-                    # refine with Windows GPU dedicated usage counter when available.
-                    perf_free = _detect_vram_windows_perf(total_vram)
-                    if perf_free is not None:
-                        free_vram = min(free_vram, perf_free) if free_vram > 0 else perf_free
 
     if total_vram <= 0.0:
         nv = _detect_vram_nvidia_smi()

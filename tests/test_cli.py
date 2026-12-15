@@ -138,6 +138,14 @@ class TestCli(unittest.TestCase):
             updated = _prompt_models_dirs(AppConfig(), cfg_path)
         self.assertEqual(updated.models_dirs, (str(picked_dir.resolve()),))
 
+    def test_gui_helper_ctx_parsing(self) -> None:
+        from gguf_run.gui import format_ctx_short, parse_ctx_text
+
+        self.assertEqual(parse_ctx_text("32k"), 32768)
+        self.assertEqual(parse_ctx_text("16384"), 16384)
+        self.assertIsNone(parse_ctx_text("100"))
+        self.assertEqual(format_ctx_short(32768), "32k")
+
 
 if __name__ == "__main__":
     unittest.main()

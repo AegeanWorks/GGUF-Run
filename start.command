@@ -10,8 +10,10 @@ else
   read -r -p "Press Enter to close..."
   exit 1
 fi
-"$PY" -m gguf_run --interactive "$@"
+"$PY" -m gguf_run --gui "$@"
 ERR=$?
-echo ""
-read -r -p "Press Enter to close..."
+if [ "$ERR" -ne 0 ]; then
+  echo ""
+  read -r -p "Exited with code $ERR. Press Enter to close..."
+fi
 exit "$ERR"
