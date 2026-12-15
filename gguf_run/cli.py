@@ -47,7 +47,9 @@ def format_ctx(tokens: Optional[int]) -> str:
 def _truncate(text: str, width: int) -> str:
     if len(text) <= width:
         return text
-    return text[: max(1, width - 1)] + "…"
+    if width <= 3:
+        return text[:width]
+    return text[: width - 3] + "..."
 
 
 def _pick_folder_dialog() -> Optional[str]:
@@ -59,11 +61,26 @@ def _pick_folder_dialog() -> Optional[str]:
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
+        root.update()
         selected = filedialog.askdirectory(title="Select folder containing GGUF models")
+        root.update()
         root.destroy()
         return selected or None
     except Exception:
         return None
+
+
+def _save_selected_models_dir(
+    cfg: AppConfig,
+    chosen: Path,
+    config_path: Optional[Path],
+) -> AppConfig:
+    """Persist the newly selected models folder and print immediate scan feedback."""
+    resolved = str(chosen.resolve())
+    new_cfg = replace(cfg, models_dirs=(resolved,))
+    save_config(new_cfg, path=config_path)
+    print(f"  Selected folder: {resolved} (scanning subfolders...)", flush=True)
+    return new_cfg
 
 
 def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfig:
@@ -77,7 +94,7 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
     print("  Type a folder path, pick a number above, or type 'b' to browse with a folder dialog.")
 
     while True:
-        default_hint = f" [Enter = 1]" if suggestions else ""
+        default_hint = " [Enter = 1]" if suggestions else ""
         try:
             answer = input(f"Models folder{default_hint}: ").strip()
         except EOFError:
@@ -86,13 +103,12 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
         chosen: Optional[Path] = None
         if not answer and suggestions:
             chosen = suggestions[0]
-        elif answer.lower() == "b":
+        elif answer.lower() in ("b", "browse"):
             picked = _pick_folder_dialog()
             if picked:
-                chosen = Path(picked)
-            else:
-                print("  No folder selected (or GUI dialog unavailable). Paste a path instead.")
-                continue
+                return _save_selected_models_dir(cfg, Path(picked), config_path)
+            print("  No folder selected (or GUI dialog unavailable). Paste a path instead.")
+            continue
         elif answer.isdigit() and 1 <= int(answer) <= len(suggestions):
             chosen = suggestions[int(answer) - 1]
         else:
@@ -105,14 +121,7 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
                 continue
 
         if chosen is not None:
-            resolved = str(chosen.resolve())
-            existing = list(cfg.models_dirs)
-            if resolved not in existing:
-                existing.insert(0, resolved)
-            new_cfg = replace(cfg, models_dirs=tuple(existing))
-            save_config(new_cfg, path=config_path)
-            print(f"  Saved models folder: {resolved}")
-            return new_cfg
+            return _save_selected_models_dir(cfg, chosen, config_path)
 
 
 def _print_hardware_banner(hw: HardwareInfo, llama_path: Optional[Path]) -> None:
@@ -134,28 +143,56 @@ def _print_hardware_banner(hw: HardwareInfo, llama_path: Optional[Path]) -> None
         print("  Engine: llama-server not found (install llama.cpp or pass --llama-server)")
 
 
+def format_models_table(
+    rows: list[tuple[GgufMetadata, FitEstimate]],
+    ctx: int,
+    last_model: Optional[str] = None,
+) -> list[str]:
+    """Format the discovered models table with exact fixed-width ASCII column alignment."""
+    idx_width = max(2, len(str(len(rows))))
+    num_col_w = idx_width + 2  # '[ 1]' or '[100]'
+    name_counts: dict[str, int] = {}
+    for meta, _fit in rows:
+        key = meta.display_name.lower()
+        name_counts[key] = name_counts.get(key, 0) + 1
+
+    lines = [
+        "",
+        f"Discovered {len(rows)} GGUF model(s)  (estimated VRAM at ctx={ctx}):",
+    ]
+    header = (
+        f"  {'#':<{num_col_w}} {'Model':<36} {'Quant':<8} "
+        f"{'Size':>7} {'VRAM~':>7} {'MaxCtx':>7}  {'Fit'}"
+    )
+    lines.append(header)
+    lines.append("  " + "-" * (len(header) - 2))
+
+    for idx, (meta, fit) in enumerate(rows, start=1):
+        marker = "*" if last_model and str(meta.path) == last_model else " "
+        num_cell = f"[{idx:>{idx_width}}]"
+        label = meta.display_name
+        if name_counts.get(meta.display_name.lower(), 0) > 1 and meta.path.parent.name:
+            label = f"{label} ({meta.path.parent.name})"
+        name_cell = _truncate(label, 36)
+        quant_cell = _truncate(meta.quantization or "-", 8)
+        size_cell = f"{fit.weights_gb:.1f}G"
+        vram_prefix = "" if fit.exact_kv else "~"
+        vram_cell = f"{vram_prefix}{fit.total_gb:.1f}G"
+        max_ctx_cell = format_ctx(fit.max_fit_context)
+        lines.append(
+            f" {marker}{num_cell:<{num_col_w}} {name_cell:<36} {quant_cell:<8} "
+            f"{size_cell:>7} {vram_cell:>7} {max_ctx_cell:>7}  {fit.status_label}"
+        )
+    return lines
+
+
 def _print_models_table(
     rows: list[tuple[GgufMetadata, FitEstimate]],
     ctx: int,
     last_model: Optional[str] = None,
 ) -> None:
-    print("")
-    print(f"Discovered {len(rows)} GGUF model(s)  (estimated VRAM at ctx={ctx}):")
-    header = (
-        f"  {'#':<4} {'Model':<36} {'Quant':<8} {'Size':>7} "
-        f"{'VRAM~':>7} {'MaxCtx':>7}  {'Fit'}"
-    )
-    print(header)
-    print("  " + "-" * (len(header) - 2))
-    for idx, (meta, fit) in enumerate(rows, start=1):
-        marker = "*" if last_model and str(meta.path) == last_model else " "
-        quant = meta.quantization or "-"
-        kv_mark = "" if fit.exact_kv else "~"
-        print(
-            f" {marker}[{idx:>2}] {_truncate(meta.display_name, 36):<36} "
-            f"{_truncate(quant, 8):<8} {fit.weights_gb:>6.1f}G "
-            f"{kv_mark}{fit.total_gb:>5.1f}G {format_ctx(fit.max_fit_context):>7}  {fit.status_label}"
-        )
+    for line in format_models_table(rows, ctx=ctx, last_model=last_model):
+        print(line)
 
 
 def resolve_model_choice(
@@ -429,13 +466,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hint = f" [Enter = {default_idx}]" if default_idx else ""
             try:
                 choice = input(
-                    f"Pick model (1-{len(rows)}, name, 'p' to change folder, 'q' to quit){hint}: "
+                    f"Pick model (1-{len(rows)}, name, 'b' browse folder, 'p' path, 'q' quit){hint}: "
                 ).strip()
             except EOFError:
                 return 0
 
             if choice.lower() in ("q", "quit", "exit"):
                 return 0
+            if choice.lower() in ("b", "browse"):
+                picked = _pick_folder_dialog()
+                if picked:
+                    cfg = _save_selected_models_dir(cfg, Path(picked), args.config)
+                    dirs = [Path(d) for d in cfg.models_dirs]
+                    models = discover_gguf_models(dirs)
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                else:
+                    print("  No folder selected.")
+                continue
             if choice.lower() in ("p", "path", "dir"):
                 cfg = _prompt_models_dirs(cfg, args.config)
                 dirs = [Path(d) for d in cfg.models_dirs]

@@ -39,6 +39,18 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         names = {m.path.name for m in discovered}
         self.assertEqual(names, {"demo-Q4_K_M.gguf", "big-00001-of-00003.gguf"})
 
+    def test_discovery_walks_nested_subfolders_case_insensitively(self) -> None:
+        payload = build_synthetic_gguf([
+            ("general.name", 8, _pack_gguf_str("Nested Model")),
+        ])
+        nested_dir = self.tmp_dir / "vendor" / "family"
+        nested_dir.mkdir(parents=True)
+        nested_file = nested_dir / "nested-Q4_K_M.GGUF"
+        nested_file.write_bytes(payload)
+
+        discovered = discover_gguf_models([self.tmp_dir])
+        self.assertEqual([m.path.name for m in discovered], ["nested-Q4_K_M.GGUF"])
+
     def test_config_roundtrip_utf8_no_bom(self) -> None:
         cfg_path = self.tmp_dir / "config.json"
         cfg = AppConfig(

@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `16`
 - **Total Classes**: `10`
-- **Total Top-Level Functions**: `59`
-- **Total Class Methods**: `20`
-- **Total Source Lines**: `2359`
+- **Total Top-Level Functions**: `62`
+- **Total Class Methods**: `23`
+- **Total Source Lines**: `2487`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`16` module(s))
@@ -47,15 +47,17 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `557` lines
+**Size**: `604` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
 - `def format_ctx(tokens)` - *Format a context size concisely (e.g., 16384 -> '16k', 131072 -> '128k').*
 - `def _truncate(text, width)`
 - `def _pick_folder_dialog()` - *Open a native OS folder picker via tkinter if available.*
+- `def _save_selected_models_dir(cfg, chosen, config_path)` - *Persist the newly selected models folder and print immediate scan feedback.*
 - `def _prompt_models_dirs(cfg, config_path)` - *Guide the user to pick a models directory on first run or when changing paths.*
 - `def _print_hardware_banner(hw, llama_path)`
+- `def format_models_table(rows, ctx, last_model)` - *Format the discovered models table with exact fixed-width ASCII column alignment.*
 - `def _print_models_table(rows, ctx, last_model)`
 - `def resolve_model_choice(query, models)` - *Resolve a 1-based index, exact path, or case-insensitive substring match.*
 - `def build_parser()`
@@ -97,14 +99,15 @@
 ### [`gguf_run/discovery.py`](gguf_run/discovery.py)
 > *Auto-discovery for llama-server binaries and local GGUF model files.*
 
-**Size**: `159` lines
+**Size**: `178` lines
 
 **Functions:**
 - `def _binary_name()`
 - `def _backend_priority(path)` - *Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version.*
 - `def find_llama_server(configured_path)` - *Locate the best available llama-server executable on this machine.*
 - `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or shard >1).*
-- `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and parse headers.*
+- `def _iter_gguf_files(directory)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
+- `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and subfolders.*
 - `def suggest_model_dirs()` - *Return existing common directories on this machine that contain GGUF files.*
 
 ---
@@ -203,7 +206,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `91` lines
+**Size**: `141` lines
 
 **Classes:**
 - `class TestCli`
@@ -211,18 +214,21 @@
   - Method `.test_parse_and_format_context()`
   - Method `.test_list_json_output()`
   - Method `.test_resolve_model_choice()`
+  - Method `.test_table_columns_align_across_exact_and_estimated_vram()`
+  - Method `.test_browse_option_auto_continues_immediately()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `92` lines
+**Size**: `104` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
   - Method `.setUp()`
   - Method `.test_discovery_skips_mmproj_and_secondary_shards()`
+  - Method `.test_discovery_walks_nested_subfolders_case_insensitively()`
   - Method `.test_config_roundtrip_utf8_no_bom()`
   - Method `.test_opencode_sync_updates_alias_without_bom()`
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import platform
 import re
@@ -100,8 +101,27 @@ def is_runnable_gguf(path: Path) -> bool:
     return path.is_file()
 
 
+def _iter_gguf_files(directory: Path) -> Iterable[Path]:
+    """Walk directory and all subfolders (following symlinks safely) for .gguf files."""
+    visited_dirs: set[Path] = set()
+    for root, dirnames, filenames in os.walk(directory, followlinks=True):
+        root_path = Path(root)
+        try:
+            resolved_dir = root_path.resolve()
+        except OSError:
+            resolved_dir = root_path
+        if resolved_dir in visited_dirs:
+            dirnames[:] = []
+            continue
+        visited_dirs.add(resolved_dir)
+        dirnames.sort()
+        for fname in sorted(filenames):
+            if fname.lower().endswith(".gguf"):
+                yield root_path / fname
+
+
 def discover_gguf_models(directories: Iterable[Path]) -> list[GgufMetadata]:
-    """Recursively discover runnable GGUF models across directories and parse headers."""
+    """Recursively discover runnable GGUF models across directories and subfolders."""
     seen: set[Path] = set()
     models: list[GgufMetadata] = []
     for raw_dir in directories:
@@ -109,8 +129,7 @@ def discover_gguf_models(directories: Iterable[Path]) -> list[GgufMetadata]:
         if not directory.is_dir():
             continue
         try:
-            iterator = directory.rglob("*.gguf")
-            for candidate in iterator:
+            for candidate in _iter_gguf_files(directory):
                 if not is_runnable_gguf(candidate):
                     continue
                 try:
@@ -149,9 +168,9 @@ def suggest_model_dirs() -> list[Path]:
         if resolved in seen:
             continue
         seen.add(resolved)
-        # Quick shallow/recursive check for at least one runnable gguf
+        # Quick recursive check for at least one runnable gguf
         try:
-            has_any = any(is_runnable_gguf(p) for p in folder.rglob("*.gguf"))
+            has_any = any(is_runnable_gguf(p) for p in _iter_gguf_files(folder))
         except OSError:
             has_any = False
         if has_any:

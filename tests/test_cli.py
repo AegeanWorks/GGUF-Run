@@ -11,8 +11,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gguf_run.cli import format_ctx, main, parse_context_value, resolve_model_choice
-from gguf_run.gguf_meta import read_gguf_metadata
+from gguf_run.cli import (
+    _prompt_models_dirs,
+    format_ctx,
+    format_models_table,
+    main,
+    parse_context_value,
+    resolve_model_choice,
+)
+from gguf_run.config import AppConfig
+from gguf_run.fit import FitEstimate
+from gguf_run.gguf_meta import GgufMetadata, read_gguf_metadata
 from gguf_run.hardware import HardwareInfo
 from tests.test_gguf_meta import _pack_gguf_str, build_synthetic_gguf
 
@@ -85,6 +94,47 @@ class TestCli(unittest.TestCase):
         self.assertEqual(resolve_model_choice("1", models), models[0])
         self.assertEqual(resolve_model_choice("beta", models), models[1])
         self.assertIsNone(resolve_model_choice("nonexistent", models))
+
+    def test_table_columns_align_across_exact_and_estimated_vram(self) -> None:
+        m_exact = GgufMetadata(
+            path=self.tmp_dir / "subA" / "qwen.gguf",
+            file_size_bytes=int(8.1 * (1024 ** 3)),
+            display_name="DeepSeek V4 Pro Qwen3.5 4B UNCENSORED Heretic",
+            quantization="F16",
+            header_parsed=True,
+        )
+        m_est = GgufMetadata(
+            path=self.tmp_dir / "subB" / "gemma.gguf",
+            file_size_bytes=int(10.1 * (1024 ** 3)),
+            display_name="gemma4-12b-uncensored",
+            quantization="Q6_K",
+            header_parsed=True,
+        )
+        f_exact = FitEstimate(8.1, 2.0, 0.5, 10.6, "fits_vram", "fits in VRAM", 99, 37888, True)
+        f_est = FitEstimate(10.1, 0.8, 0.5, 11.4, "fits_vram", "fits in VRAM", 99, 57344, False)
+
+        lines = format_models_table([(m_exact, f_exact), (m_est, f_est)], ctx=16384)
+        header = lines[2]
+        row1 = lines[4]
+        row2 = lines[5]
+        # Fit column must start at the exact same character index on header and every row
+        fit_col = header.index("Fit")
+        self.assertEqual(row1.index("fits in VRAM"), fit_col)
+        self.assertEqual(row2.index("fits in VRAM"), fit_col)
+        self.assertEqual(len(row1), len(row2))
+
+    def test_browse_option_auto_continues_immediately(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        picked_dir = self.tmp_dir / "my-models"
+        picked_dir.mkdir()
+        with (
+            patch("gguf_run.cli.suggest_model_dirs", return_value=[]),
+            patch("builtins.input", side_effect=["b"]),
+            patch("gguf_run.cli._pick_folder_dialog", return_value=str(picked_dir)),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            updated = _prompt_models_dirs(AppConfig(), cfg_path)
+        self.assertEqual(updated.models_dirs, (str(picked_dir.resolve()),))
 
 
 if __name__ == "__main__":
