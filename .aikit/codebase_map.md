@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `21`
+- **Total Python Modules**: `22`
 - **Total Classes**: `15`
-- **Total Top-Level Functions**: `80`
-- **Total Class Methods**: `40`
-- **Total Source Lines**: `3889`
+- **Total Top-Level Functions**: `102`
+- **Total Class Methods**: `41`
+- **Total Source Lines**: `4446`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`21` module(s))
+- **Indexed**: python (`22` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `786` lines
+**Size**: `863` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -56,9 +56,10 @@
 - `def _pick_folder_dialog()` - *Open a native OS folder picker via tkinter if available.*
 - `def _save_selected_models_dir(cfg, chosen, config_path)` - *Persist the newly selected models folder and print immediate scan feedback.*
 - `def _prompt_models_dirs(cfg, config_path)` - *Guide the user to pick a models directory on first run or when changing paths.*
+- `def _hardware_summary_lines(hw, llama_path)`
 - `def _print_hardware_banner(hw, llama_path)`
-- `def format_models_table(rows, ctx, last_model)` - *Format the discovered models table with exact fixed-width ASCII column alignment.*
-- `def _print_models_table(rows, ctx, last_model)`
+- `def format_models_table(rows, ctx, last_model, *, colorize)` - *Format the discovered models table with exact fixed-width ASCII column alignment.*
+- `def _print_models_table(rows, ctx, last_model, *, colorize)`
 - `def resolve_model_choice(query, models)` - *Resolve a 1-based index, exact path, or case-insensitive substring match.*
 - `def build_parser()`
 - `def _parse_gpu_layers_arg(raw, recommended)`
@@ -68,13 +69,17 @@
 ---
 
 ### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
-> *Optional auto-detected client config sync (OpenCode / T3 Code).*
+> *Optional auto-detected and one-click client config sync (OpenCode / T3 Code).*
 
-**Size**: `93` lines
+**Size**: `284` lines
 
 **Functions:**
 - `def default_opencode_config_path()`
-- `def sync_opencode_config(model_name, ctx, alias, config_path, reload_client)` - *Update OpenCode's local model entry (UTF-8, no BOM) if present.*
+- `def _find_alias_provider(cfg, alias)`
+- `def get_opencode_integration_status(alias, config_path)` - *Inspect whether OpenCode has a reusable local-model provider configured.*
+- `def _reload_opencode_client()`
+- `def install_opencode_integration(*, host, port, ctx, alias, model_name, provider_key, config_path, reload_client)` - *Install or update a single reusable OpenCode/T3 local provider entry.*
+- `def sync_opencode_config(model_name, ctx, alias, *, host, port, config_path, reload_client)` - *Update OpenCode's reusable local model entry (UTF-8, no BOM) if present.*
 
 ---
 
@@ -224,16 +229,42 @@
 ---
 
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
-> *Interactive settings menu for gguf-run.*
+> *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `368` lines
+**Size**: `457` lines
 
 **Functions:**
-- `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
-- `def prompt_main_menu_action(cfg, server_status)` - *Display the interactive Main Menu and return the chosen action key.*
 - `def _on_off(flag)`
-- `def _print_settings(cfg, config_path)`
-- `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu, saving every change atomically.*
+- `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
+- `def prompt_main_menu_action(cfg, server_status, *, hw_lines, notice, opencode_status)` - *Clear screen, render the boxed ASCII Main Menu, and return the chosen action key.*
+- `def _print_settings(cfg, config_path, notice)`
+- `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu in-place, saving every change atomically.*
+
+---
+
+### [`gguf_run/tui.py`](gguf_run/tui.py)
+> *Zero-dependency terminal UI helpers: ASCII art banner, ANSI styling, and in-place redraw.*
+
+**Size**: `143` lines
+
+**Functions:**
+- `def _enable_windows_vt()`
+- `def is_tty()`
+- `def colors_enabled()`
+- `def clear_screen()` - *Clear the terminal and move cursor home when running in an interactive TTY.*
+- `def visible_len(text)`
+- `def _style(text, code)`
+- `def bold(text)`
+- `def dim(text)`
+- `def cyan(text)`
+- `def magenta(text)`
+- `def green(text)`
+- `def yellow(text)`
+- `def red(text)`
+- `def paint_fit(status, label)`
+- `def paint_type(model_type, padded)`
+- `def render_banner(version, subtitle)` - *Return the ASCII logo lines with version and subtitle.*
+- `def render_box(title, body_lines, *, min_width)` - *Render a clean ASCII framed box that aligns even with ANSI color codes.*
 
 ---
 
@@ -263,7 +294,7 @@
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `106` lines
+**Size**: `151` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -272,6 +303,7 @@
   - Method `.test_discovery_walks_nested_subfolders_case_insensitively()`
   - Method `.test_config_roundtrip_utf8_no_bom()`
   - Method `.test_opencode_sync_updates_alias_without_bom()`
+  - Method `.test_install_opencode_integration_creates_and_preserves_providers()`
 
 ---
 
@@ -340,7 +372,7 @@
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `129` lines
+**Size**: `141` lines
 
 **Classes:**
 - `class TestSettingsMenu`

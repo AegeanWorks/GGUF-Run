@@ -7,7 +7,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from gguf_run.client_sync import sync_opencode_config
+from gguf_run.client_sync import (
+    get_opencode_integration_status,
+    install_opencode_integration,
+    sync_opencode_config,
+)
 from gguf_run.config import AppConfig, load_config, save_config
 from gguf_run.discovery import discover_gguf_models, is_runnable_gguf
 from tests.test_gguf_meta import _pack_gguf_str, build_synthetic_gguf
@@ -100,6 +104,47 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         entry = parsed["providers"]["localunc"]["models"]["local-model"]
         self.assertEqual(entry["name"], "Gemma 4 12B (local)")
         self.assertEqual(entry["limit"]["context"], 32768)
+
+    def test_install_opencode_integration_creates_and_preserves_providers(self) -> None:
+        oc_path = self.tmp_dir / "new_opencode.json"
+        st_before = get_opencode_integration_status(config_path=oc_path)
+        self.assertFalse(st_before["installed"])
+
+        ok, msg = install_opencode_integration(
+            host="127.0.0.1",
+            port=8085,
+            ctx=32768,
+            alias="local-model",
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertTrue(ok)
+        self.assertIn("installed", msg)
+        st_after = get_opencode_integration_status(config_path=oc_path)
+        self.assertTrue(st_after["installed"])
+        self.assertEqual(st_after["provider_key"], "gguf-run")
+        self.assertEqual(st_after["base_url"], "http://127.0.0.1:8085/v1")
+
+        # Existing unrelated providers must be preserved when updating
+        data = json.loads(oc_path.read_text(encoding="utf-8"))
+        data["providers"]["other"] = {"name": "Keep Me"}
+        oc_path.write_text(json.dumps(data), encoding="utf-8")
+
+        ok2, msg2 = install_opencode_integration(
+            host="127.0.0.1",
+            port=8090,
+            ctx=65536,
+            alias="local-model",
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertTrue(ok2)
+        self.assertIn("updated", msg2)
+        final = json.loads(oc_path.read_text(encoding="utf-8"))
+        self.assertIn("other", final["providers"])
+        self.assertEqual(final["providers"]["gguf-run"]["settings"]["baseURL"], "http://127.0.0.1:8090/v1")
+        self.assertEqual(final["providers"]["gguf-run"]["models"]["local-model"]["limit"]["context"], 65536)
+        self.assertTrue(oc_path.with_suffix(".json.bak").is_file())
 
 
 if __name__ == "__main__":

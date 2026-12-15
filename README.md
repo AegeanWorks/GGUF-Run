@@ -35,6 +35,7 @@ python -m gguf_run --list --models-dir /path/to/models       # Inspect models & 
 python -m gguf_run --list --json                             # Machine-readable fit table
 python -m gguf_run --settings                                # Open interactive settings menu
 python -m gguf_run --setup                                   # Re-run first-time setup wizard
+python -m gguf_run --setup-opencode                          # Install 1-click OpenCode/T3 local provider
 python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
 python -m gguf_run --status                                  # Check running server & /health
 python -m gguf_run --stop                                    # Stop running llama-server
@@ -62,8 +63,9 @@ gguf-run/
 │   ├── discovery.py          <- llama-server & GGUF auto-discovery
 │   ├── config.py             <- atomic JSON config persistence
 │   ├── server.py             <- detached llama-server lifecycle & /health check
-│   ├── client_sync.py        <- optional OpenCode / T3 Code config sync
-│   ├── settings_menu.py      <- interactive settings menu (`s` or `--settings`)
+│   ├── client_sync.py        <- OpenCode / T3 Code 1-click bridge & auto-sync
+│   ├── tui.py                <- ASCII art banner, ANSI styling & in-place screen redraw
+│   ├── settings_menu.py      <- first-run setup, main menu & settings menu
 │   └── cli.py                <- interactive & scriptable CLI
 ├── tests/                    <- unittest suite (unit + integration)
 ├── assets/                   <- project logo and social preview assets

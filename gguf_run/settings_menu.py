@@ -1,4 +1,4 @@
-"""Interactive settings menu for gguf-run."""
+"""Interactive first-run setup wizard, main menu, and settings menu for gguf-run."""
 
 from __future__ import annotations
 
@@ -6,9 +6,25 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from gguf_run import __version__
+from gguf_run.client_sync import get_opencode_integration_status, install_opencode_integration
 from gguf_run.config import AppConfig, default_config_path, save_config
 from gguf_run.discovery import find_llama_server, suggest_model_dirs
 from gguf_run.hf_lookup import default_hf_cache_path
+from gguf_run.tui import (
+    bold,
+    clear_screen,
+    cyan,
+    dim,
+    green,
+    render_banner,
+    render_box,
+    yellow,
+)
+
+
+def _on_off(flag: bool) -> str:
+    return green("ON") if flag else dim("OFF")
 
 
 def run_first_run_setup(
@@ -25,19 +41,23 @@ def run_first_run_setup(
     suggestions = (suggest_dirs_fn or suggest_model_dirs)()
     detected_engine = (find_engine_fn or find_llama_server)(cfg.llama_server_path)
 
+    clear_screen()
+    for line in render_banner(__version__, "First-Time Setup Wizard"):
+        print(line)
     print("")
-    print("=================================================================")
-    print("  Welcome to GGUF-Run -- First-Time Setup")
-    print("=================================================================")
 
     # Step 1: Models folder
-    print("\n[Step 1/4] Where are your GGUF models stored? (subfolders are scanned automatically)")
+    step1_lines = [
+        "Where are your GGUF models stored? (subfolders are scanned automatically)",
+    ]
     if cfg.models_dirs:
-        print(f"  Current: {', '.join(cfg.models_dirs)}")
+        step1_lines.append(f"Current: {', '.join(cfg.models_dirs)}")
     if suggestions:
         for idx, folder in enumerate(suggestions, start=1):
-            print(f"  [{idx}] {folder}")
-    print("  Type a folder path, pick a number above, or type 'b' to browse.")
+            step1_lines.append(f"  [{idx}] {folder}")
+    step1_lines.append("Type a folder path, pick a number, or type 'b' to browse.")
+    for line in render_box("Step 1/4 -- Models Folder", step1_lines):
+        print(line)
 
     chosen_dirs = cfg.models_dirs
     while True:
@@ -78,16 +98,19 @@ def run_first_run_setup(
         print(f"  Folder not found: {candidate}")
 
     # Step 2: llama-server binary
-    print("\n[Step 2/4] llama-server engine")
-    if detected_engine:
-        print(f"  Auto-detected: {detected_engine}")
-    else:
-        print("  Not found automatically (install llama.cpp or LM Studio, or paste path below).")
+    print("")
+    step2_lines = [
+        f"Auto-detected: {detected_engine}"
+        if detected_engine
+        else "Not found automatically (install llama.cpp or LM Studio, or paste path below)."
+    ]
+    for line in render_box("Step 2/4 -- llama-server Engine", step2_lines):
+        print(line)
     chosen_engine = cfg.llama_server_path
     try:
         eng_ans = input("  Path to llama-server [Enter = auto-detect]: ").strip()
     except EOFError:
-        eng_ans = ""
+        return cfg
     if eng_ans and eng_ans.lower() != "auto":
         cand_exe = Path(eng_ans.strip('"').strip("'")).expanduser()
         if cand_exe.is_file():
@@ -99,12 +122,17 @@ def run_first_run_setup(
         chosen_engine = None
 
     # Step 3: Default context size
-    print(f"\n[Step 3/4] Default context size (current: {cfg.default_ctx})")
+    print("")
+    for line in render_box(
+        "Step 3/4 -- Default Context",
+        [f"Current default: {cfg.default_ctx} tokens (supports shorthand like 8k, 16k, 32k, 64k)."],
+    ):
+        print(line)
     chosen_ctx = cfg.default_ctx
     try:
-        ctx_ans = input(f"  Context tokens [Enter = {cfg.default_ctx}, e.g. 8k, 16k, 32k]: ").strip()
+        ctx_ans = input(f"  Context tokens [Enter = {cfg.default_ctx}]: ").strip()
     except EOFError:
-        ctx_ans = ""
+        return cfg
     if ctx_ans:
         parsed = (
             parse_ctx_fn(ctx_ans)
@@ -116,15 +144,23 @@ def run_first_run_setup(
         else:
             print(f"  Ignoring invalid context '{ctx_ans}'; keeping {chosen_ctx}.")
 
-    # Step 4: Hugging Face metadata & client sync
-    print("\n[Step 4/4] Online model info & client sync")
+    # Step 4: Hugging Face metadata & OpenCode / T3 integration
+    print("")
+    for line in render_box(
+        "Step 4/4 -- Hugging Face Info & OpenCode / T3 Integration",
+        [
+            "Hugging Face lookup enriches model types (chat/code/vision/reason) and caches locally.",
+            "OpenCode integration adds one reusable 'local-model' entry so every loaded GGUF works in T3 Code.",
+        ],
+    ):
+        print(line)
     chosen_hf = cfg.hf_lookup
     try:
         hf_ans = input(
-            f"  Look up model types on Hugging Face (cached locally)? [Y/n] (current {'Y' if chosen_hf else 'N'}): "
+            f"  Enable Hugging Face model-type lookup? [Y/n] (current {'Y' if chosen_hf else 'N'}): "
         ).strip().lower()
     except EOFError:
-        hf_ans = ""
+        return cfg
     if hf_ans in ("n", "no", "off", "false"):
         chosen_hf = False
     elif hf_ans in ("y", "yes", "on", "true"):
@@ -139,46 +175,74 @@ def run_first_run_setup(
         setup_complete=True,
     )
     save_config(updated, path=eff_config_path)
-    print(f"\nSetup complete! Saved to {eff_config_path}\n", flush=True)
     return updated
 
 
 def prompt_main_menu_action(
     cfg: AppConfig,
     server_status: dict[str, Any],
+    *,
+    hw_lines: Optional[list[str]] = None,
+    notice: Optional[str] = None,
+    opencode_status: Optional[dict[str, Any]] = None,
 ) -> str:
-    """Display the interactive Main Menu and return the chosen action key."""
+    """Clear screen, render the boxed ASCII Main Menu, and return the chosen action key."""
+    clear_screen()
+    for line in render_banner(__version__):
+        print(line)
     print("")
+
+    status_lines: list[str] = []
+    if hw_lines:
+        status_lines.extend(hw_lines)
+
     if server_status.get("running"):
         state_word = "ready" if server_status.get("ready") else str(server_status.get("health", "running"))
         model_label = server_status.get("model_name") or "llama-server"
-        print(
-            f"  Server: RUNNING ({state_word}) -- {model_label} "
-            f"at http://{server_status['host']}:{server_status['port']}/v1"
+        status_lines.append(
+            f"Server  : {green('RUNNING')} ({state_word}) -- {bold(model_label)} "
+            f"@ http://{server_status['host']}:{server_status['port']}/v1"
         )
     else:
-        print(f"  Server: stopped (port {cfg.default_port})")
+        status_lines.append(f"Server  : {dim('STOPPED')} (port {cfg.default_port})")
+
+    oc = opencode_status if opencode_status is not None else get_opencode_integration_status(alias=cfg.alias)
+    if oc.get("installed"):
+        status_lines.append(
+            f"OpenCode: {green('CONNECTED')} (provider '{oc['provider_key']}' -> model '{cfg.alias}')"
+        )
+    else:
+        status_lines.append(
+            f"OpenCode: {yellow('NOT LINKED')} (press [6] to enable 1-click local models in T3 Code)"
+        )
+
+    for line in render_box("System & Status", status_lines):
+        print(line)
+
+    if notice:
+        print(f"\n  {cyan('>')} {notice}")
 
     has_last = bool(cfg.last_model and Path(cfg.last_model).is_file())
-    last_label = Path(cfg.last_model).stem if has_last and cfg.last_model else "(none yet)"
+    last_label = Path(cfg.last_model).stem if has_last and cfg.last_model else "none yet"
+    oc_action_hint = "connected -- update/sync" if oc.get("installed") else "1-click setup for T3 Code"
 
+    menu_lines = [
+        f"  {bold('[1]')} Launch / Switch Model    {dim('(scan GGUF models & VRAM fit)')}",
+        f"  {bold('[2]')} Quick-Launch Last        {dim(f'({last_label}, ctx={cfg.default_ctx})')}",
+        f"  {bold('[3]')} Server Status            {dim('(check /health, PID & log)')}",
+        f"  {bold('[4]')} Stop Running Server      {dim('(stop tracked llama-server)')}",
+        f"  {bold('[5]')} Settings                 {dim('(folders, engine, ctx, port, toggles)')}",
+        f"  {bold('[6]')} OpenCode / T3 Bridge     {dim(f'({oc_action_hint})')}",
+        f"  {bold('[7]')} First-Time Setup         {dim('(re-run 4-step wizard)')}",
+        f"  {bold('[0]')} Exit",
+    ]
     print("")
-    print("Main Menu")
-    print("  -----------------------------------------------------------------")
-    print("  [1] Launch / Switch Model  (scan GGUF models & VRAM fit)")
-    if has_last:
-        print(f"  [2] Quick-Launch Last      ({last_label}, ctx={cfg.default_ctx})")
-    else:
-        print("  [2] Quick-Launch Last      (none yet)")
-    print("  [3] Server Status")
-    print("  [4] Stop Running Server")
-    print("  [5] Settings")
-    print("  [6] First-Time Setup")
-    print("  [0] Exit")
+    for line in render_box("Main Menu", menu_lines):
+        print(line)
 
     while True:
         try:
-            raw = input("Choose an option [Enter = 1]: ").strip().lower()
+            raw = input("\nChoose an option [Enter = 1]: ").strip().lower()
         except EOFError:
             return "quit"
         if raw in ("", "1", "l", "launch"):
@@ -191,32 +255,46 @@ def prompt_main_menu_action(
             return "stop"
         if raw in ("5", "s", "settings"):
             return "settings"
-        if raw in ("6", "setup"):
+        if raw in ("6", "o", "opencode", "t3"):
+            return "opencode"
+        if raw in ("7", "setup"):
             return "setup"
         if raw in ("0", "q", "quit", "exit"):
             return "quit"
-        print(f"  Unknown option '{raw}'. Enter 0-6.")
+        print(f"  Unknown option '{raw}'. Enter 0-7.")
 
 
-def _on_off(flag: bool) -> str:
-    return "ON" if flag else "OFF"
+def _print_settings(cfg: AppConfig, config_path: Path, notice: Optional[str] = None) -> None:
+    clear_screen()
+    for line in render_banner(__version__, "Settings"):
+        print(line)
+    print("")
 
-
-def _print_settings(cfg: AppConfig, config_path: Path) -> None:
     dirs_display = ", ".join(cfg.models_dirs) if cfg.models_dirs else "(not set)"
     engine_display = cfg.llama_server_path or "auto-detect"
-    print("")
-    print(f"Settings  ({config_path})")
-    print("  -----------------------------------------------------------------")
-    print(f"  [1] Models folder(s)         : {dirs_display}")
-    print(f"  [2] llama-server binary      : {engine_display}")
-    print(f"  [3] Default context tokens   : {cfg.default_ctx}")
-    print(f"  [4] Bind host & port         : {cfg.default_host}:{cfg.default_port}")
-    print(f"  [5] Model alias              : {cfg.alias}")
-    print(f"  [6] OpenCode/T3 auto-sync    : {_on_off(cfg.sync_opencode)}")
-    print(f"  [7] Hugging Face metadata    : {_on_off(cfg.hf_lookup)}")
-    print("  [8] Clear Hugging Face cache")
-    print("  [0] Back to model list")
+    oc = get_opencode_integration_status(alias=cfg.alias)
+    oc_display = (
+        f"{green('CONNECTED')} ({oc['provider_key']})" if oc.get("installed") else yellow("not linked")
+    )
+
+    lines = [
+        f"Config file: {dim(str(config_path))}",
+        "",
+        f"  {bold('[1]')} Models folder(s)         : {dirs_display}",
+        f"  {bold('[2]')} llama-server binary      : {engine_display}",
+        f"  {bold('[3]')} Default context tokens   : {cfg.default_ctx}",
+        f"  {bold('[4]')} Bind host & port         : {cfg.default_host}:{cfg.default_port}",
+        f"  {bold('[5]')} Model alias              : {cfg.alias}",
+        f"  {bold('[6]')} OpenCode/T3 auto-sync    : {_on_off(cfg.sync_opencode)}",
+        f"  {bold('[7]')} Hugging Face metadata    : {_on_off(cfg.hf_lookup)}",
+        f"  {bold('[8]')} Clear Hugging Face cache",
+        f"  {bold('[9]')} OpenCode / T3 bridge     : {oc_display}",
+        f"  {bold('[0]')} Back",
+    ]
+    for line in render_box("Settings", lines):
+        print(line)
+    if notice:
+        print(f"\n  {cyan('>')} {notice}")
 
 
 def run_settings_menu(
@@ -227,15 +305,17 @@ def run_settings_menu(
     parse_ctx_fn: Optional[Callable[[str], Optional[int]]] = None,
     hf_cache_path: Optional[Path] = None,
 ) -> AppConfig:
-    """Display and handle the interactive settings menu, saving every change atomically."""
+    """Display and handle the interactive settings menu in-place, saving every change atomically."""
     eff_config_path = config_path or default_config_path()
     eff_cache_path = hf_cache_path or default_hf_cache_path()
     current = cfg
+    notice: Optional[str] = None
 
     while True:
-        _print_settings(current, eff_config_path)
+        _print_settings(current, eff_config_path, notice=notice)
+        notice = None
         try:
-            choice = input("Select setting (1-8, or Enter/0 to go back): ").strip().lower()
+            choice = input("\nSelect setting (1-9, or Enter/0 to go back): ").strip().lower()
         except EOFError:
             return current
 
@@ -257,15 +337,15 @@ def run_settings_menu(
                     resolved = str(Path(picked).expanduser().resolve())
                     current = replace(current, models_dirs=(resolved,))
                     save_config(current, path=eff_config_path)
-                    print(f"  Saved models folder: {resolved}")
+                    notice = f"Saved models folder: {resolved}"
                 else:
-                    print("  No folder selected.")
+                    notice = "No folder selected."
                 continue
             add_mode = raw.startswith("+")
             path_str = raw[1:].strip() if add_mode else raw
             candidate = Path(path_str.strip('"').strip("'")).expanduser()
             if not candidate.is_dir():
-                print(f"  Folder not found: {candidate}")
+                notice = f"Folder not found: {candidate}"
                 continue
             resolved = str(candidate.resolve())
             if add_mode:
@@ -274,7 +354,7 @@ def run_settings_menu(
                 updated_dirs = (resolved,)
             current = replace(current, models_dirs=updated_dirs)
             save_config(current, path=eff_config_path)
-            print(f"  Saved models folder(s): {', '.join(current.models_dirs)}")
+            notice = f"Saved models folder(s): {', '.join(current.models_dirs)}"
 
         elif choice == "2":
             try:
@@ -286,15 +366,15 @@ def run_settings_menu(
             if raw.lower() == "auto":
                 current = replace(current, llama_server_path=None)
                 save_config(current, path=eff_config_path)
-                print("  Reset llama-server to auto-detect.")
+                notice = "Reset llama-server to auto-detect."
                 continue
             candidate = Path(raw.strip('"').strip("'")).expanduser()
             if not candidate.is_file():
-                print(f"  File not found: {candidate}")
+                notice = f"File not found: {candidate}"
                 continue
             current = replace(current, llama_server_path=str(candidate.resolve()))
             save_config(current, path=eff_config_path)
-            print(f"  Saved llama-server path: {current.llama_server_path}")
+            notice = f"Saved llama-server path: {current.llama_server_path}"
 
         elif choice == "3":
             try:
@@ -305,11 +385,11 @@ def run_settings_menu(
                 continue
             parsed = parse_ctx_fn(raw) if parse_ctx_fn is not None else (int(raw) if raw.isdigit() else None)
             if parsed is None or parsed < 512:
-                print(f"  Invalid context '{raw}' (must be >= 512).")
+                notice = f"Invalid context '{raw}' (must be >= 512)."
                 continue
             current = replace(current, default_ctx=parsed)
             save_config(current, path=eff_config_path)
-            print(f"  Saved default context: {current.default_ctx}")
+            notice = f"Saved default context: {current.default_ctx}"
 
         elif choice == "4":
             try:
@@ -327,11 +407,11 @@ def run_settings_menu(
                 if host_part.strip():
                     new_host = host_part.strip()
             if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
-                print(f"  Invalid port '{port_part}' (expected 1-65535).")
+                notice = f"Invalid port '{port_part}' (expected 1-65535)."
                 continue
             current = replace(current, default_host=new_host, default_port=int(port_part))
             save_config(current, path=eff_config_path)
-            print(f"  Saved endpoint: {current.default_host}:{current.default_port}")
+            notice = f"Saved endpoint: {current.default_host}:{current.default_port}"
 
         elif choice == "5":
             try:
@@ -342,27 +422,36 @@ def run_settings_menu(
                 continue
             current = replace(current, alias=raw)
             save_config(current, path=eff_config_path)
-            print(f"  Saved model alias: {current.alias}")
+            notice = f"Saved model alias: {current.alias}"
 
         elif choice == "6":
             current = replace(current, sync_opencode=not current.sync_opencode)
             save_config(current, path=eff_config_path)
-            print(f"  OpenCode/T3 auto-sync is now {_on_off(current.sync_opencode)}.")
+            notice = f"OpenCode/T3 auto-sync is now {'ON' if current.sync_opencode else 'OFF'}."
 
         elif choice == "7":
             current = replace(current, hf_lookup=not current.hf_lookup)
             save_config(current, path=eff_config_path)
-            print(f"  Hugging Face metadata lookup is now {_on_off(current.hf_lookup)}.")
+            notice = f"Hugging Face metadata lookup is now {'ON' if current.hf_lookup else 'OFF'}."
 
         elif choice == "8":
             try:
                 if eff_cache_path.is_file():
                     eff_cache_path.unlink()
-                    print(f"  Cleared Hugging Face cache ({eff_cache_path}).")
+                    notice = f"Cleared Hugging Face cache ({eff_cache_path})."
                 else:
-                    print("  Hugging Face cache is already empty.")
+                    notice = "Hugging Face cache is already empty."
             except OSError as exc:
-                print(f"  Could not clear cache: {exc}")
+                notice = f"Could not clear cache: {exc}"
+
+        elif choice == "9":
+            _ok, msg = install_opencode_integration(
+                host=current.default_host,
+                port=current.default_port,
+                ctx=current.default_ctx,
+                alias=current.alias,
+            )
+            notice = msg
 
         else:
-            print(f"  Unknown option '{choice}'. Enter 0-8.")
+            notice = f"Unknown option '{choice}'. Enter 0-9."

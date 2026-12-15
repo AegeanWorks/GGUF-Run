@@ -117,12 +117,24 @@ class TestSettingsMenu(unittest.TestCase):
 
     def test_main_menu_action_mapping(self) -> None:
         status = {"running": False, "ready": False, "host": "127.0.0.1", "port": 8080}
-        for typed, expected in [("", "launch"), ("1", "launch"), ("2", "quick"), ("5", "settings"), ("6", "setup"), ("0", "quit")]:
+        oc = {"installed": False, "provider_key": None}
+        for typed, expected in [
+            ("", "launch"),
+            ("1", "launch"),
+            ("2", "quick"),
+            ("5", "settings"),
+            ("6", "opencode"),
+            ("7", "setup"),
+            ("0", "quit"),
+        ]:
             with (
                 patch("builtins.input", side_effect=[typed]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(prompt_main_menu_action(AppConfig(), status), expected)
+                self.assertEqual(
+                    prompt_main_menu_action(AppConfig(), status, opencode_status=oc),
+                    expected,
+                )
 
 
 if __name__ == "__main__":

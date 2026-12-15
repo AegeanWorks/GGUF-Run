@@ -11,7 +11,11 @@ from typing import Optional, Sequence
 import webbrowser
 
 from gguf_run import __version__
-from gguf_run.client_sync import sync_opencode_config
+from gguf_run.client_sync import (
+    get_opencode_integration_status,
+    install_opencode_integration,
+    sync_opencode_config,
+)
 from gguf_run.config import AppConfig, load_config, save_config
 from gguf_run.discovery import discover_gguf_models, find_llama_server, suggest_model_dirs
 from gguf_run.fit import FitEstimate, estimate_fit
@@ -23,6 +27,17 @@ from gguf_run.settings_menu import (
     prompt_main_menu_action,
     run_first_run_setup,
     run_settings_menu,
+)
+from gguf_run.tui import (
+    bold,
+    clear_screen,
+    cyan,
+    dim,
+    green,
+    paint_fit,
+    paint_type,
+    render_banner,
+    render_box,
 )
 
 
@@ -130,29 +145,33 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
             return _save_selected_models_dir(cfg, chosen, config_path)
 
 
-def _print_hardware_banner(hw: HardwareInfo, llama_path: Optional[Path]) -> None:
+def _hardware_summary_lines(hw: HardwareInfo, llama_path: Optional[Path]) -> list[str]:
     gpu_label = hw.gpu_name or ("GPU" if hw.total_vram_gb > 0 else "No GPU detected")
     vram_str = (
         f"{hw.free_vram_gb:.1f} / {hw.total_vram_gb:.1f} GB free"
         if hw.total_vram_gb > 0
         else "unavailable (CPU mode)"
     )
+    engine_str = str(llama_path) if llama_path else "llama-server not found (install llama.cpp or pass --llama-server)"
+    return [
+        f"RAM     : {hw.free_ram_gb:.1f} / {hw.total_ram_gb:.1f} GB free    {gpu_label}: {vram_str}",
+        f"Engine  : {engine_str}",
+    ]
+
+
+def _print_hardware_banner(hw: HardwareInfo, llama_path: Optional[Path]) -> None:
     print("")
     print(f"GGUF-Run v{__version__}")
-    print(
-        f"  RAM: {hw.free_ram_gb:.1f} / {hw.total_ram_gb:.1f} GB free    "
-        f"{gpu_label}: {vram_str}"
-    )
-    if llama_path:
-        print(f"  Engine: {llama_path}")
-    else:
-        print("  Engine: llama-server not found (install llama.cpp or pass --llama-server)")
+    for line in _hardware_summary_lines(hw, llama_path):
+        print(f"  {line}")
 
 
 def format_models_table(
     rows: list[tuple[GgufMetadata, FitEstimate]],
     ctx: int,
     last_model: Optional[str] = None,
+    *,
+    colorize: bool = False,
 ) -> list[str]:
     """Format the discovered models table with exact fixed-width ASCII column alignment."""
     idx_width = max(2, len(str(len(rows))))
@@ -170,8 +189,9 @@ def format_models_table(
         f"  {'#':<{num_col_w}} {'Model':<34} {'Type':<7} {'Quant':<8} "
         f"{'Size':>7} {'VRAM~':>7} {'MaxCtx':>7}  {'Fit'}"
     )
-    lines.append(header)
-    lines.append("  " + "-" * (len(header) - 2))
+    lines.append(bold(header) if colorize else header)
+    sep = "  " + "-" * (len(header) - 2)
+    lines.append(dim(sep) if colorize else sep)
 
     for idx, (meta, fit) in enumerate(rows, start=1):
         marker = "*" if last_model and str(meta.path) == last_model else " "
@@ -180,15 +200,18 @@ def format_models_table(
         if name_counts.get(meta.display_name.lower(), 0) > 1 and meta.path.parent.name:
             label = f"{label} ({meta.path.parent.name})"
         name_cell = _truncate(label, 34)
-        type_cell = _truncate(meta.model_type or "chat", 7)
+        type_raw = _truncate(meta.model_type or "chat", 7)
+        type_padded = f"{type_raw:<7}"
+        type_display = paint_type(meta.model_type or "chat", type_padded) if colorize else type_padded
         quant_cell = _truncate(meta.quantization or "-", 8)
         size_cell = f"{fit.weights_gb:.1f}G"
         vram_prefix = "" if fit.exact_kv else "~"
         vram_cell = f"{vram_prefix}{fit.total_gb:.1f}G"
         max_ctx_cell = format_ctx(fit.max_fit_context)
+        fit_display = paint_fit(fit.status, fit.status_label) if colorize else fit.status_label
         lines.append(
-            f" {marker}{num_cell:<{num_col_w}} {name_cell:<34} {type_cell:<7} {quant_cell:<8} "
-            f"{size_cell:>7} {vram_cell:>7} {max_ctx_cell:>7}  {fit.status_label}"
+            f" {marker}{num_cell:<{num_col_w}} {name_cell:<34} {type_display} {quant_cell:<8} "
+            f"{size_cell:>7} {vram_cell:>7} {max_ctx_cell:>7}  {fit_display}"
         )
     return lines
 
@@ -197,8 +220,10 @@ def _print_models_table(
     rows: list[tuple[GgufMetadata, FitEstimate]],
     ctx: int,
     last_model: Optional[str] = None,
+    *,
+    colorize: bool = False,
 ) -> None:
-    for line in format_models_table(rows, ctx=ctx, last_model=last_model):
+    for line in format_models_table(rows, ctx=ctx, last_model=last_model, colorize=colorize):
         print(line)
 
 
@@ -343,6 +368,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run the interactive first-time setup wizard.",
     )
+    parser.add_argument(
+        "--setup-opencode",
+        action="store_true",
+        help="Install or update the single reusable OpenCode/T3 local-model provider in opencode.json.",
+    )
     return parser
 
 
@@ -426,6 +456,16 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0
 
+    if args.setup_opencode:
+        ok, msg = install_opencode_integration(
+            host=host,
+            port=port,
+            ctx=cfg.default_ctx,
+            alias=alias,
+        )
+        print(msg if ok else f"Error: {msg}", file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
     ctx = cfg.default_ctx
     if args.ctx:
         parsed_ctx = parse_context_value(args.ctx)
@@ -469,31 +509,48 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
     hw = detect_hardware(llama_path)
 
-    # Interactive Main Menu before scanning/launching
+    # Interactive Main Menu before scanning/launching (in-place redraw, no scrolling)
     if interactive_mode and not args.model and not args.list:
+        menu_notice: Optional[str] = None
         while True:
-            _print_hardware_banner(hw, llama_path)
             srv_status = get_server_status(host=host, port=port)
-            action = prompt_main_menu_action(cfg, srv_status)
+            oc_status = get_opencode_integration_status(alias=alias)
+            action = prompt_main_menu_action(
+                cfg,
+                srv_status,
+                hw_lines=_hardware_summary_lines(hw, llama_path),
+                notice=menu_notice,
+                opencode_status=oc_status,
+            )
+            menu_notice = None
             if action == "quit":
                 return 0
             if action == "status":
                 if srv_status["running"]:
                     state_word = "ready" if srv_status["ready"] else srv_status["health"]
-                    print(
-                        f"\nRunning ({state_word}): {srv_status.get('model_name') or 'llama-server'} "
-                        f"on http://{srv_status['host']}:{srv_status['port']}/v1 "
+                    menu_notice = (
+                        f"Running ({state_word}): {srv_status.get('model_name') or 'llama-server'} "
+                        f"@ http://{srv_status['host']}:{srv_status['port']}/v1 "
                         f"(PID {srv_status.get('pid')}, log: {srv_status.get('log_path')})"
                     )
                 else:
-                    print(f"\nStopped: no llama-server responding on http://{host}:{port}")
+                    menu_notice = f"Stopped: no llama-server responding on http://{host}:{port}"
                 continue
             if action == "stop":
                 stopped = stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
                 if stopped:
-                    print(f"\nStopped llama-server (PID {', '.join(str(p) for p in stopped)}).")
+                    menu_notice = f"Stopped llama-server (PID {', '.join(str(p) for p in stopped)})."
                 else:
-                    print("\nNo tracked llama-server running.")
+                    menu_notice = "No tracked llama-server running."
+                continue
+            if action == "opencode":
+                ok, msg = install_opencode_integration(
+                    host=host,
+                    port=port,
+                    ctx=ctx,
+                    alias=alias,
+                )
+                menu_notice = msg if ok else f"OpenCode setup failed: {msg}"
                 continue
             if action == "settings":
                 cfg = run_settings_menu(
@@ -503,7 +560,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     parse_ctx_fn=parse_context_value,
                 )
                 host = args.host or cfg.default_host
-                port = args.port or cfg.default_port
+                port = args.port if args.port is not None else cfg.default_port
                 alias = args.alias or cfg.alias
                 if not args.ctx:
                     ctx = cfg.default_ctx
@@ -511,6 +568,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
                 llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
                 hw = detect_hardware(llama_path)
+                menu_notice = "Settings updated."
                 continue
             if action == "setup":
                 cfg = run_first_run_setup(
@@ -519,18 +577,22 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     browse_folder_fn=_pick_folder_dialog,
                     parse_ctx_fn=parse_context_value,
                 )
+                host = args.host or cfg.default_host
+                port = args.port if args.port is not None else cfg.default_port
+                alias = args.alias or cfg.alias
                 if not args.ctx:
                     ctx = cfg.default_ctx
                 hf_enabled = cfg.hf_lookup and not args.no_hf
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
                 llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
                 hw = detect_hardware(llama_path)
+                menu_notice = "First-time setup saved."
                 continue
             if action == "quick":
                 if cfg.last_model and Path(cfg.last_model).is_file():
                     args.model = cfg.last_model
                     break
-                print("\nNo previous model found yet. Choose [1] to pick a model.")
+                menu_notice = "No previous model found yet. Choose [1] to pick a model."
                 continue
             if action == "launch":
                 break
@@ -595,8 +657,17 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
     elif interactive_mode:
+        picker_notice: Optional[str] = None
         while True:
-            _print_hardware_banner(hw, llama_path)
+            clear_screen()
+            for line in render_banner(__version__, "Select Model & Context"):
+                print(line)
+            print("")
+            for line in render_box("Hardware", _hardware_summary_lines(hw, llama_path)):
+                print(line)
+            if picker_notice:
+                print(f"\n  {cyan('>')} {picker_notice}")
+                picker_notice = None
             if not rows:
                 print("\nNo .gguf files found in:", ", ".join(str(d) for d in dirs) or "(none)")
                 cfg = _prompt_models_dirs(cfg, args.config)
@@ -607,7 +678,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     print("Still no .gguf files found. Exiting.")
                     return 1
 
-            _print_models_table(rows, ctx=ctx, last_model=cfg.last_model)
+            _print_models_table(rows, ctx=ctx, last_model=cfg.last_model, colorize=True)
             print("")
             default_idx: Optional[int] = None
             if cfg.last_model:
@@ -761,11 +832,17 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
 
     sync_note = ""
     if cfg.sync_opencode and not args.no_sync:
-        synced, msg = sync_opencode_config(selected_meta.display_name, ctx=ctx, alias=alias)
+        synced, msg = sync_opencode_config(
+            selected_meta.display_name,
+            ctx=ctx,
+            alias=alias,
+            host=host,
+            port=port,
+        )
         if synced:
             sync_note = f"  Client sync: {msg}"
 
-    status_tag = "Ready!" if handle.ready else "Started (still loading model)!"
+    status_tag = green("Ready!") if handle.ready else "Started (still loading model)!"
     print(f"\n{status_tag}")
     print(f"  OpenAI API : http://{handle.host}:{handle.port}/v1  (model: {handle.alias})")
     print(f"  Web UI     : http://{handle.host}:{handle.port}")
