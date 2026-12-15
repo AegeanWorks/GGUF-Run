@@ -33,6 +33,7 @@ python -m unittest discover -s tests
 ```bash
 python -m gguf_run --list --models-dir /path/to/models       # Inspect models & VRAM fit
 python -m gguf_run --list --json                             # Machine-readable fit table
+python -m gguf_run --settings                                # Open interactive settings menu
 python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
 python -m gguf_run --status                                  # Check running server & /health
 python -m gguf_run --stop                                    # Stop running llama-server
@@ -61,6 +62,7 @@ gguf-run/
 │   ├── config.py             <- atomic JSON config persistence
 │   ├── server.py             <- detached llama-server lifecycle & /health check
 │   ├── client_sync.py        <- optional OpenCode / T3 Code config sync
+│   ├── settings_menu.py      <- interactive settings menu (`s` or `--settings`)
 │   └── cli.py                <- interactive & scriptable CLI
 ├── tests/                    <- unittest suite (unit + integration)
 ├── assets/                   <- project logo and social preview assets

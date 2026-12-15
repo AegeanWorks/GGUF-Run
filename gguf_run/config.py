@@ -58,6 +58,7 @@ class AppConfig:
     alias: str = "local-model"
     last_model: Optional[str] = None
     sync_opencode: bool = True
+    hf_lookup: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -84,6 +85,7 @@ class AppConfig:
         alias = raw.get("alias")
         last_model = raw.get("last_model")
         sync_oc = raw.get("sync_opencode")
+        hf_lookup = raw.get("hf_lookup")
 
         return cls(
             models_dirs=tuple(dirs),
@@ -94,6 +96,7 @@ class AppConfig:
             alias=alias if isinstance(alias, str) and alias.strip() else "local-model",
             last_model=last_model if isinstance(last_model, str) and last_model.strip() else None,
             sync_opencode=sync_oc if isinstance(sync_oc, bool) else True,
+            hf_lookup=hf_lookup if isinstance(hf_lookup, bool) else True,
         )
 
 

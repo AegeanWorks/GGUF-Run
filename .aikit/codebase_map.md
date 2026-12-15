@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `18`
-- **Total Classes**: `12`
-- **Total Top-Level Functions**: `72`
-- **Total Class Methods**: `27`
-- **Total Source Lines**: `2875`
+- **Total Python Modules**: `20`
+- **Total Classes**: `13`
+- **Total Top-Level Functions**: `75`
+- **Total Class Methods**: `29`
+- **Total Source Lines**: `3164`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`18` module(s))
+- **Indexed**: python (`20` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `613` lines
+**Size**: `648` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -80,7 +80,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `118` lines
+**Size**: `121` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -218,6 +218,18 @@
 
 ---
 
+### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
+> *Interactive settings menu for gguf-run.*
+
+**Size**: `180` lines
+
+**Functions:**
+- `def _on_off(flag)`
+- `def _print_settings(cfg, config_path)`
+- `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu, saving every change atomically.*
+
+---
+
 ### [`inventory.py`](inventory.py)
 > *Project-owned UI inventory: one `kind|name|locator` line per control.*
 
@@ -298,5 +310,17 @@
   - Method `.test_extract_hf_repo_id()`
   - Method `.test_classify_model_type_from_headers_and_hf_pipeline()`
   - Method `.test_enrich_models_uses_and_persists_cache()`
+
+---
+
+### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
+> *Unit tests for the interactive settings menu.*
+
+**Size**: `71` lines
+
+**Classes:**
+- `class TestSettingsMenu`
+  - Method `.setUp()`
+  - Method `.test_settings_menu_updates_and_persists_all_options()`
 
 ---
