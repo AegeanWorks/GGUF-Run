@@ -1,7 +1,7 @@
 # GGUF-Run
 
 <!-- aegean:media:start -->
-<p align="center"><img src="assets/social-preview.svg" alt="Gguf-Run social preview" width="100%"></p>
+<p align="center"><img src="assets/social-preview.svg" alt="GGUF-Run social preview" width="100%"></p>
 <p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-AL--1.1-2f9e44" alt="License"></a> <a href="https://github.com/AegeanWorks/AIKit"><img src="https://img.shields.io/badge/AIKit-integrated-6f42c1" alt="AIKit Integrated"></a></p>
 <!-- aegean:media:end -->
 
