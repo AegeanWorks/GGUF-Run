@@ -1,0 +1,324 @@
+"""Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import struct
+from typing import Any, BinaryIO, Optional
+
+GGUF_MAGIC = b"GGUF"
+MAX_KV_SCAN = 2048
+MAX_STRING_BYTES = 1024 * 1024  # 1 MiB safety cap for single string values
+MAX_ARRAY_SKIP_STRING_COUNT = 2_000_000
+EARLY_STOP_STRING_ARRAY_COUNT = 4096
+
+# GGUF value type tags (ggml / llama.cpp spec)
+_TYPE_UINT8 = 0
+_TYPE_INT8 = 1
+_TYPE_UINT16 = 2
+_TYPE_INT16 = 3
+_TYPE_UINT32 = 4
+_TYPE_INT32 = 5
+_TYPE_FLOAT32 = 6
+_TYPE_BOOL = 7
+_TYPE_STRING = 8
+_TYPE_ARRAY = 9
+_TYPE_UINT64 = 10
+_TYPE_INT64 = 11
+_TYPE_FLOAT64 = 12
+
+_SCALAR_STRUCTS: dict[int, tuple[str, int]] = {
+    _TYPE_UINT8: ("<B", 1),
+    _TYPE_INT8: ("<b", 1),
+    _TYPE_UINT16: ("<H", 2),
+    _TYPE_INT16: ("<h", 2),
+    _TYPE_UINT32: ("<I", 4),
+    _TYPE_INT32: ("<i", 4),
+    _TYPE_FLOAT32: ("<f", 4),
+    _TYPE_BOOL: ("<?", 1),
+    _TYPE_UINT64: ("<Q", 8),
+    _TYPE_INT64: ("<q", 8),
+    _TYPE_FLOAT64: ("<d", 8),
+}
+
+# Standard llama.cpp file_type enum names (subset of common GGUF quantizations)
+_FILE_TYPE_NAMES: dict[int, str] = {
+    0: "F32",
+    1: "F16",
+    2: "Q4_0",
+    3: "Q4_1",
+    7: "Q8_0",
+    8: "Q5_0",
+    9: "Q5_1",
+    10: "Q2_K",
+    11: "Q3_K_S",
+    12: "Q3_K_M",
+    13: "Q3_K_L",
+    14: "Q4_K_S",
+    15: "Q4_K_M",
+    16: "Q5_K_S",
+    17: "Q5_K_M",
+    18: "Q6_K",
+    19: "IQ2_XXS",
+    20: "IQ2_XS",
+    21: "Q2_K_S",
+    22: "IQ3_XS",
+    23: "IQ3_XXS",
+    24: "IQ1_S",
+    25: "IQ4_NL",
+    26: "IQ3_S",
+    27: "IQ3_M",
+    28: "IQ2_S",
+    29: "IQ2_M",
+    30: "IQ4_XS",
+    31: "IQ1_M",
+    32: "BF16",
+    36: "TQ1_0",
+    37: "TQ2_0",
+}
+
+_QUANT_RE = re.compile(
+    r"(?:^|[-_.])((?:I?Q[1-8]_[0-9A-Z_]+|BF16|F16|F32|TQ[12]_0|MXFP4|Q[2-8]_K(?:_[SML])?))(?=$|[-_.])",
+    re.IGNORECASE,
+)
+
+_WANTED_SUFFIXES = (
+    ".block_count",
+    ".context_length",
+    ".embedding_length",
+    ".attention.head_count",
+    ".attention.head_count_kv",
+    ".attention.key_length",
+    ".attention.value_length",
+    ".attention.sliding_window",
+    ".expert_count",
+    ".expert_used_count",
+)
+_WANTED_EXACT = frozenset({
+    "general.architecture",
+    "general.name",
+    "general.file_type",
+    "general.quantization_version",
+})
+
+
+@dataclass(frozen=True)
+class GgufMetadata:
+    """Extracted GGUF model metadata used for display and KV-cache VRAM sizing."""
+
+    path: Path
+    file_size_bytes: int
+    display_name: str
+    architecture: Optional[str] = None
+    quantization: Optional[str] = None
+    block_count: Optional[int] = None
+    context_length: Optional[int] = None
+    embedding_length: Optional[int] = None
+    head_count: Optional[int] = None
+    head_count_kv: Optional[int] = None
+    key_length: Optional[int] = None
+    value_length: Optional[int] = None
+    sliding_window: Optional[int] = None
+    expert_count: Optional[int] = None
+    expert_used_count: Optional[int] = None
+    header_parsed: bool = False
+
+    @property
+    def file_size_gb(self) -> float:
+        return self.file_size_bytes / (1024 ** 3)
+
+    @property
+    def effective_head_dim_k(self) -> Optional[int]:
+        if self.key_length and self.key_length > 0:
+            return self.key_length
+        if self.embedding_length and self.head_count and self.head_count > 0:
+            return self.embedding_length // self.head_count
+        return None
+
+    @property
+    def effective_head_dim_v(self) -> Optional[int]:
+        if self.value_length and self.value_length > 0:
+            return self.value_length
+        return self.effective_head_dim_k
+
+
+def _read_exact(stream: BinaryIO, size: int) -> bytes:
+    data = stream.read(size)
+    if len(data) != size:
+        raise EOFError("Unexpected EOF while reading GGUF header")
+    return data
+
+
+def _read_u64(stream: BinaryIO) -> int:
+    return struct.unpack("<Q", _read_exact(stream, 8))[0]
+
+
+def _read_u32(stream: BinaryIO) -> int:
+    return struct.unpack("<I", _read_exact(stream, 4))[0]
+
+
+def _read_string(stream: BinaryIO, *, keep: bool) -> Optional[str]:
+    length = _read_u64(stream)
+    if length > MAX_STRING_BYTES:
+        if keep:
+            raise ValueError(f"GGUF string too large: {length} bytes")
+        stream.seek(length, 1)
+        return None
+    if not keep:
+        stream.seek(length, 1)
+        return None
+    raw = _read_exact(stream, length)
+    return raw.decode("utf-8", errors="replace")
+
+
+def _skip_value(stream: BinaryIO, value_type: int) -> None:
+    if value_type in _SCALAR_STRUCTS:
+        _, size = _SCALAR_STRUCTS[value_type]
+        stream.seek(size, 1)
+        return
+    if value_type == _TYPE_STRING:
+        _read_string(stream, keep=False)
+        return
+    if value_type == _TYPE_ARRAY:
+        elem_type = _read_u32(stream)
+        count = _read_u64(stream)
+        if elem_type in _SCALAR_STRUCTS:
+            _, size = _SCALAR_STRUCTS[elem_type]
+            stream.seek(size * count, 1)
+            return
+        if elem_type == _TYPE_STRING:
+            if count > MAX_ARRAY_SKIP_STRING_COUNT:
+                raise ValueError(f"GGUF string array too large: {count}")
+            if count >= EARLY_STOP_STRING_ARRAY_COUNT:
+                raise _StopHeaderScan()
+            for _ in range(count):
+                _read_string(stream, keep=False)
+            return
+        if elem_type == _TYPE_ARRAY:
+            for _ in range(count):
+                _skip_value(stream, _TYPE_ARRAY)
+            return
+        raise ValueError(f"Unsupported GGUF array element type: {elem_type}")
+    raise ValueError(f"Unsupported GGUF value type: {value_type}")
+
+
+def _read_value(stream: BinaryIO, value_type: int) -> Any:
+    if value_type in _SCALAR_STRUCTS:
+        fmt, size = _SCALAR_STRUCTS[value_type]
+        return struct.unpack(fmt, _read_exact(stream, size))[0]
+    if value_type == _TYPE_STRING:
+        return _read_string(stream, keep=True)
+    if value_type == _TYPE_ARRAY:
+        _skip_value(stream, _TYPE_ARRAY)
+        return None
+    raise ValueError(f"Unsupported GGUF value type: {value_type}")
+
+
+def _is_wanted_key(key: str) -> bool:
+    if key in _WANTED_EXACT:
+        return True
+    return key.endswith(_WANTED_SUFFIXES)
+
+
+def _infer_quant_from_filename(path: Path) -> Optional[str]:
+    match = _QUANT_RE.search(path.stem)
+    if match:
+        return match.group(1).upper()
+    return None
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    return None
+
+
+class _StopHeaderScan(Exception):
+    """Raised when hitting huge tokenizer string arrays after architecture keys."""
+
+
+def read_gguf_metadata(path: Path) -> GgufMetadata:
+    """Read GGUF header metadata with safe fallback to filename/size heuristics."""
+    file_size = path.stat().st_size if path.exists() else 0
+    fallback_quant = _infer_quant_from_filename(path)
+    fallback = GgufMetadata(
+        path=path,
+        file_size_bytes=file_size,
+        display_name=path.stem,
+        quantization=fallback_quant,
+        header_parsed=False,
+    )
+    if not path.is_file() or file_size < 24:
+        return fallback
+
+    kv: dict[str, Any] = {}
+    try:
+        with path.open("rb") as stream:
+            magic = _read_exact(stream, 4)
+            if magic != GGUF_MAGIC:
+                return fallback
+            version = _read_u32(stream)
+            if version not in (2, 3):
+                return fallback
+            _tensor_count = _read_u64(stream)
+            kv_count = _read_u64(stream)
+            limit = min(kv_count, MAX_KV_SCAN)
+            for _ in range(limit):
+                key = _read_string(stream, keep=True)
+                value_type = _read_u32(stream)
+                if key is not None and _is_wanted_key(key):
+                    kv[key] = _read_value(stream, value_type)
+                else:
+                    try:
+                        _skip_value(stream, value_type)
+                    except _StopHeaderScan:
+                        break
+    except (OSError, EOFError, ValueError, struct.error):
+        return fallback
+
+    arch = kv.get("general.architecture")
+    arch_str = arch if isinstance(arch, str) and arch else None
+    prefix = f"{arch_str}." if arch_str else ""
+
+    def _arch_int(suffix: str) -> Optional[int]:
+        if prefix:
+            val = _as_int(kv.get(f"{prefix}{suffix}"))
+            if val is not None:
+                return val
+        for key, val in kv.items():
+            if key.endswith(f".{suffix}"):
+                parsed = _as_int(val)
+                if parsed is not None:
+                    return parsed
+        return None
+
+    name_val = kv.get("general.name")
+    display_name = name_val.strip() if isinstance(name_val, str) and name_val.strip() else path.stem
+
+    file_type = kv.get("general.file_type")
+    quant = _FILE_TYPE_NAMES.get(file_type) if isinstance(file_type, int) else None
+    if not quant:
+        quant = fallback_quant
+
+    return GgufMetadata(
+        path=path,
+        file_size_bytes=file_size,
+        display_name=display_name,
+        architecture=arch_str,
+        quantization=quant,
+        block_count=_arch_int("block_count"),
+        context_length=_arch_int("context_length"),
+        embedding_length=_arch_int("embedding_length"),
+        head_count=_arch_int("attention.head_count"),
+        head_count_kv=_arch_int("attention.head_count_kv"),
+        key_length=_arch_int("attention.key_length"),
+        value_length=_arch_int("attention.value_length"),
+        sliding_window=_arch_int("attention.sliding_window"),
+        expert_count=_arch_int("expert_count"),
+        expert_used_count=_arch_int("expert_used_count"),
+        header_parsed=True,
+    )

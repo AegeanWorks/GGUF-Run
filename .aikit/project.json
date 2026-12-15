@@ -6,12 +6,12 @@
   "map_coverage": "skip",
   "mechanics_required": false,
   "name": "gguf-run",
-  "python_min": null,
+  "python_min": "3.9",
   "review_required": false,
   "schema": 1,
   "scratch_paths": [],
   "test_budget_ms": null,
-  "test_command": null,
+  "test_command": "python -m unittest discover -s tests",
   "topics": [
     "aikit",
     "aikit-integrated",
@@ -25,7 +25,7 @@
   ],
   "ui_checked_at": "2026-12-15",
   "ui_evidence": [],
-  "ui_kind": "library",
+  "ui_kind": "cli",
   "ui_required": false,
   "ui_source": "detected"
 }

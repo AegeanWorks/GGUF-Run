@@ -1,0 +1,260 @@
+# Codebase Map & Symbol Catalog 🗺️
+
+> **AUTO-GENERATED & VERIFIED BY `aikit update-kb`**
+> This document catalogues source modules, types, and exported functions. See Map Coverage for any stack it does not index.
+
+---
+
+## 📊 Codebase Metrics
+- **Total Python Modules**: `16`
+- **Total Classes**: `10`
+- **Total Top-Level Functions**: `59`
+- **Total Class Methods**: `20`
+- **Total Source Lines**: `2359`
+
+## 🧭 Map Coverage
+- **Indexed**: python (`16` module(s))
+- **Not indexed by this map**: none (all source languages are indexed)
+
+---
+
+## 📦 Modules & Exported Symbols
+
+### [`demo.py`](demo.py)
+> *Headless scripted drive: prints WORLD-DELTA lines, no input, exits 0.*
+
+**Size**: `22` lines
+
+**Functions:**
+- `def _parse_seed(argv)`
+
+---
+
+### [`gguf_run/__init__.py`](gguf_run/__init__.py)
+> *GGUF-Run: Zero-friction CLI launcher for llama-server with live VRAM fit checking.*
+
+**Size**: `3` lines
+
+---
+
+### [`gguf_run/__main__.py`](gguf_run/__main__.py)
+> *Module entry point for `python -m gguf_run`.*
+
+**Size**: `6` lines
+
+---
+
+### [`gguf_run/cli.py`](gguf_run/cli.py)
+> *Interactive and scriptable CLI for gguf-run.*
+
+**Size**: `557` lines
+
+**Functions:**
+- `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
+- `def format_ctx(tokens)` - *Format a context size concisely (e.g., 16384 -> '16k', 131072 -> '128k').*
+- `def _truncate(text, width)`
+- `def _pick_folder_dialog()` - *Open a native OS folder picker via tkinter if available.*
+- `def _prompt_models_dirs(cfg, config_path)` - *Guide the user to pick a models directory on first run or when changing paths.*
+- `def _print_hardware_banner(hw, llama_path)`
+- `def _print_models_table(rows, ctx, last_model)`
+- `def resolve_model_choice(query, models)` - *Resolve a 1-based index, exact path, or case-insensitive substring match.*
+- `def build_parser()`
+- `def _parse_gpu_layers_arg(raw, recommended)`
+- `def main(argv)`
+
+---
+
+### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
+> *Optional auto-detected client config sync (OpenCode / T3 Code).*
+
+**Size**: `87` lines
+
+**Functions:**
+- `def default_opencode_config_path()`
+- `def sync_opencode_config(model_name, ctx, alias, config_path, reload_client)` - *Update OpenCode's local model entry (UTF-8, no BOM) if present.*
+
+---
+
+### [`gguf_run/config.py`](gguf_run/config.py)
+> *Atomic configuration persistence for gguf-run.*
+
+**Size**: `118` lines
+
+**Classes:**
+- `class AppConfig` - *Persisted user preferences for gguf-run.*
+  - Method `.to_dict()`
+  - Method `.from_dict(raw)`
+
+**Functions:**
+- `def default_config_dir()` - *Return the default user config directory for gguf-run.*
+- `def default_config_path()` - *Return the default config.json path.*
+- `def write_json_atomic(path, payload)` - *Atomically write JSON as UTF-8 (no BOM) with fsync and replace.*
+- `def load_config(path)` - *Load config from disk, returning defaults if missing or unreadable.*
+- `def save_config(cfg, path)` - *Save config atomically and return the written path.*
+
+---
+
+### [`gguf_run/discovery.py`](gguf_run/discovery.py)
+> *Auto-discovery for llama-server binaries and local GGUF model files.*
+
+**Size**: `159` lines
+
+**Functions:**
+- `def _binary_name()`
+- `def _backend_priority(path)` - *Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version.*
+- `def find_llama_server(configured_path)` - *Locate the best available llama-server executable on this machine.*
+- `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or shard >1).*
+- `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and parse headers.*
+- `def suggest_model_dirs()` - *Return existing common directories on this machine that contain GGUF files.*
+
+---
+
+### [`gguf_run/fit.py`](gguf_run/fit.py)
+> *VRAM and RAM fit estimation for GGUF models using exact KV-cache math.*
+
+**Size**: `165` lines
+
+**Classes:**
+- `class FitEstimate` - *Memory footprint and hardware fit verdict for a GGUF model at a target context.*
+
+**Functions:**
+- `def estimate_kv_cache_gb(meta, context_length, kv_bytes_per_elem)` - *Estimate KV cache footprint in GB.*
+- `def _max_context_for_budget(meta, budget_gb, kv_bytes_per_elem)` - *Compute the largest power-of-two/standard context that fits in budget_gb.*
+- `def estimate_fit(meta, hw, context_length, kv_bytes_per_elem)` - *Evaluate whether a GGUF model fits on the detected hardware at context_length.*
+
+---
+
+### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
+> *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
+
+**Size**: `324` lines
+
+**Classes:**
+- `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
+  - Property `.file_size_gb`
+  - Property `.effective_head_dim_k`
+  - Property `.effective_head_dim_v`
+- `class _StopHeaderScan` - *Raised when hitting huge tokenizer string arrays after architecture keys.*
+
+**Functions:**
+- `def _read_exact(stream, size)`
+- `def _read_u64(stream)`
+- `def _read_u32(stream)`
+- `def _read_string(stream, *, keep)`
+- `def _skip_value(stream, value_type)`
+- `def _read_value(stream, value_type)`
+- `def _is_wanted_key(key)`
+- `def _infer_quant_from_filename(path)`
+- `def _as_int(value)`
+- `def read_gguf_metadata(path)` - *Read GGUF header metadata with safe fallback to filename/size heuristics.*
+
+---
+
+### [`gguf_run/hardware.py`](gguf_run/hardware.py)
+> *Cross-platform system RAM and GPU VRAM hardware detection.*
+
+**Size**: `218` lines
+
+**Classes:**
+- `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
+
+**Functions:**
+- `def parse_llama_list_devices(output)` - *Parse `llama-server --list-devices` output and return the largest GPU.*
+- `def _run_capture(argv, timeout)`
+- `def _detect_ram_windows()`
+- `def _detect_ram_linux()`
+- `def _detect_ram_macos()`
+- `def _detect_vram_nvidia_smi()`
+- `def _detect_vram_windows_perf(total_vram_gb)` - *Query live dedicated GPU usage via Windows performance counters.*
+- `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
+
+---
+
+### [`gguf_run/server.py`](gguf_run/server.py)
+> *Detached llama-server process management, port probing, and /health readiness.*
+
+**Size**: `338` lines
+
+**Classes:**
+- `class ServerHandle` - *Running llama-server metadata.*
+
+**Functions:**
+- `def default_state_path()`
+- `def default_log_path()`
+- `def is_port_in_use(host, port)` - *Return True if a TCP listener is accepting connections on host:port.*
+- `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
+- `def _load_state(state_path)`
+- `def _is_pid_running(pid)`
+- `def _terminate_pid(pid)`
+- `def stop_server(host, port, state_path, stop_all_llama_servers)` - *Stop the tracked llama-server (and optionally any stray llama-server processes).*
+- `def get_server_status(host, port, state_path)` - *Return a status dictionary for the currently running llama-server.*
+- `def _tail_log(log_path, max_lines)`
+- `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds)` - *Launch llama-server detached and wait for /health readiness.*
+
+---
+
+### [`inventory.py`](inventory.py)
+> *Project-owned UI inventory: one `kind|name|locator` line per control.*
+
+**Size**: `6` lines
+
+---
+
+### [`tests/test_cli.py`](tests/test_cli.py)
+> *Unit and CLI integration tests for gguf_run.cli.*
+
+**Size**: `91` lines
+
+**Classes:**
+- `class TestCli`
+  - Method `.setUp()`
+  - Method `.test_parse_and_format_context()`
+  - Method `.test_list_json_output()`
+  - Method `.test_resolve_model_choice()`
+
+---
+
+### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
+> *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
+
+**Size**: `92` lines
+
+**Classes:**
+- `class TestDiscoveryConfigSync`
+  - Method `.setUp()`
+  - Method `.test_discovery_skips_mmproj_and_secondary_shards()`
+  - Method `.test_config_roundtrip_utf8_no_bom()`
+  - Method `.test_opencode_sync_updates_alias_without_bom()`
+
+---
+
+### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
+> *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
+
+**Size**: `93` lines
+
+**Classes:**
+- `class TestFitAndHardware`
+  - Method `._sample_meta(size_gb, sliding_window)`
+  - Method `.test_exact_kv_cache_math_and_sliding_window()`
+  - Method `.test_fit_verdicts()`
+  - Method `.test_parse_llama_list_devices()`
+
+---
+
+### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
+> *Unit tests for the pure-Python GGUF v2/v3 header reader.*
+
+**Size**: `80` lines
+
+**Classes:**
+- `class TestGgufMeta`
+  - Method `.setUp()`
+  - Method `.test_parses_v3_header_and_skips_arrays()`
+  - Method `.test_falls_back_cleanly_on_non_gguf_file()`
+
+**Functions:**
+- `def _pack_gguf_str(text)`
+- `def build_synthetic_gguf(kv_items, pad_bytes)` - *Build a valid minimal GGUF v3 binary payload for testing.*
+
+---

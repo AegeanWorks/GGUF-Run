@@ -1,0 +1,159 @@
+"""Auto-discovery for llama-server binaries and local GGUF model files."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import platform
+import re
+import shutil
+from typing import Iterable, Optional
+
+from gguf_run.gguf_meta import GgufMetadata, read_gguf_metadata
+
+_MULTIPART_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_MMPROJ_RE = re.compile(r"(^|[-_.])mmproj([-_.]|$)", re.IGNORECASE)
+
+
+def _binary_name() -> str:
+    return "llama-server.exe" if platform.system().lower() == "windows" else "llama-server"
+
+
+_SEMVER_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _backend_priority(path: Path) -> tuple[int, tuple[int, int, int], float]:
+    """Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version."""
+    low = str(path).lower()
+    if any(tok in low for tok in ("cuda", "metal", "vulkan", "rocm", "hip", "sycl")):
+        accel_rank = 2
+    elif "cpu" in low:
+        accel_rank = 0
+    else:
+        accel_rank = 1
+    ver_tuple = (0, 0, 0)
+    matches = list(_SEMVER_RE.finditer(str(path)))
+    if matches:
+        m = matches[-1]
+        ver_tuple = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (accel_rank, ver_tuple, mtime)
+
+
+def find_llama_server(configured_path: Optional[str] = None) -> Optional[Path]:
+    """Locate the best available llama-server executable on this machine."""
+    if configured_path:
+        candidate = Path(configured_path).expanduser()
+        if candidate.is_file():
+            return candidate
+
+    on_path = shutil.which("llama-server")
+    if on_path:
+        return Path(on_path)
+
+    bin_name = _binary_name()
+    candidates: list[Path] = []
+    home = Path.home()
+
+    # LM Studio bundled llama.cpp backends (cross-platform)
+    lmstudio_backends = home / ".lmstudio" / "extensions" / "backends"
+    if lmstudio_backends.is_dir():
+        for entry in lmstudio_backends.glob("llama.cpp-*"):
+            exe = entry / bin_name
+            if exe.is_file():
+                candidates.append(exe)
+
+    # Common local install locations
+    common_dirs = [
+        Path.cwd() / "bin",
+        home / ".local" / "bin",
+        home / "bin",
+        home / ".cache" / "llama.cpp",
+        # hygiene: allow standard POSIX homebrew/local llama.cpp install paths
+        Path("/opt/homebrew/bin"),
+        # hygiene: allow standard POSIX homebrew/local llama.cpp install paths
+        Path("/usr/local/bin"),
+    ]
+    for directory in common_dirs:
+        exe = directory / bin_name
+        if exe.is_file():
+            candidates.append(exe)
+
+    if not candidates:
+        return None
+    candidates.sort(key=_backend_priority, reverse=True)
+    return candidates[0]
+
+
+def is_runnable_gguf(path: Path) -> bool:
+    """Return True if path is a primary runnable GGUF model (not mmproj or shard >1)."""
+    name = path.name
+    if not name.lower().endswith(".gguf"):
+        return False
+    if _MMPROJ_RE.search(name):
+        return False
+    shard = _MULTIPART_SHARD_RE.search(name)
+    if shard and int(shard.group(1)) > 1:
+        return False
+    return path.is_file()
+
+
+def discover_gguf_models(directories: Iterable[Path]) -> list[GgufMetadata]:
+    """Recursively discover runnable GGUF models across directories and parse headers."""
+    seen: set[Path] = set()
+    models: list[GgufMetadata] = []
+    for raw_dir in directories:
+        directory = raw_dir.expanduser()
+        if not directory.is_dir():
+            continue
+        try:
+            iterator = directory.rglob("*.gguf")
+            for candidate in iterator:
+                if not is_runnable_gguf(candidate):
+                    continue
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    resolved = candidate
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                models.append(read_gguf_metadata(resolved))
+        except OSError:
+            continue
+    models.sort(key=lambda m: (m.display_name.lower(), m.path.name.lower()))
+    return models
+
+
+def suggest_model_dirs() -> list[Path]:
+    """Return existing common directories on this machine that contain GGUF files."""
+    home = Path.home()
+    candidates = [
+        home / ".lmstudio" / "models",
+        home / ".cache" / "lm-studio" / "models",
+        home / "models",
+        home / "AI-Models",
+        home / "Downloads",
+    ]
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        try:
+            resolved = folder.resolve()
+        except OSError:
+            resolved = folder
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        # Quick shallow/recursive check for at least one runnable gguf
+        try:
+            has_any = any(is_runnable_gguf(p) for p in folder.rglob("*.gguf"))
+        except OSError:
+            has_any = False
+        if has_any:
+            found.append(resolved)
+    return found

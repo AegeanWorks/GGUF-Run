@@ -1,0 +1,218 @@
+"""Cross-platform system RAM and GPU VRAM hardware detection."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import platform
+import re
+import subprocess
+from typing import Optional
+
+
+@dataclass(frozen=True)
+class HardwareInfo:
+    """Snapshot of host memory and GPU VRAM available for local inference."""
+
+    total_ram_gb: float
+    free_ram_gb: float
+    total_vram_gb: float
+    free_vram_gb: float
+    gpu_name: Optional[str] = None
+    unified_memory: bool = False
+    vram_source: str = "none"
+
+
+_LIST_DEVICES_RE = re.compile(
+    r"^\s*[^\s:]+:\s*(.+?)\s*\(\s*(\d+)\s*MiB\s*,\s*(\d+)\s*MiB\s+free\)",
+    re.MULTILINE,
+)
+
+
+def parse_llama_list_devices(output: str) -> Optional[tuple[str, float, float]]:
+    """Parse `llama-server --list-devices` output and return the largest GPU."""
+    best: Optional[tuple[str, float, float]] = None
+    for match in _LIST_DEVICES_RE.finditer(output):
+        name = match.group(1).strip()
+        total_gb = round(int(match.group(2)) / 1024.0, 2)
+        free_gb = round(int(match.group(3)) / 1024.0, 2)
+        if best is None or total_gb > best[1]:
+            best = (name, total_gb, free_gb)
+    return best
+
+
+def _run_capture(argv: list[str], timeout: float = 5.0) -> Optional[str]:
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _detect_ram_windows() -> tuple[float, float]:
+    ps_cmd = (
+        "$os = Get-CimInstance Win32_OperatingSystem; "
+        "Write-Output ($os.TotalVisibleMemorySize.ToString() + ',' + $os.FreePhysicalMemory.ToString())"
+    )
+    out = _run_capture(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0)
+    if out:
+        for line in out.splitlines():
+            parts = line.strip().split(",")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                total_gb = round(int(parts[0]) / (1024.0 * 1024.0), 2)
+                free_gb = round(int(parts[1]) / (1024.0 * 1024.0), 2)
+                return total_gb, free_gb
+    return 0.0, 0.0
+
+
+def _detect_ram_linux() -> tuple[float, float]:
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return 0.0, 0.0
+    total_kb = 0
+    avail_kb = 0
+    try:
+        text = meminfo.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0.0, 0.0
+    for line in text.splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                total_kb = int(parts[1])
+        elif line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                avail_kb = int(parts[1])
+    return round(total_kb / (1024.0 * 1024.0), 2), round(avail_kb / (1024.0 * 1024.0), 2)
+
+
+def _detect_ram_macos() -> tuple[float, float]:
+    total_out = _run_capture(["sysctl", "-n", "hw.memsize"], timeout=3.0)
+    total_gb = 0.0
+    if total_out and total_out.strip().isdigit():
+        total_gb = round(int(total_out.strip()) / (1024.0 ** 3), 2)
+    vm_out = _run_capture(["vm_stat"], timeout=3.0)
+    free_gb = round(total_gb * 0.65, 2) if total_gb > 0 else 0.0
+    if vm_out:
+        page_match = re.search(r"page size of (\d+) bytes", vm_out)
+        page_size = int(page_match.group(1)) if page_match else 4096
+        free_pages = 0
+        for label in ("Pages free", "Pages inactive", "Pages speculative"):
+            m = re.search(rf"{label}:\s+(\d+)\.", vm_out)
+            if m:
+                free_pages += int(m.group(1))
+        if free_pages > 0:
+            free_gb = round((free_pages * page_size) / (1024.0 ** 3), 2)
+    return total_gb, min(free_gb, total_gb) if total_gb > 0 else free_gb
+
+
+def _detect_vram_nvidia_smi() -> Optional[tuple[str, float, float]]:
+    out = _run_capture(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ],
+        timeout=4.0,
+    )
+    if not out:
+        return None
+    best: Optional[tuple[str, float, float]] = None
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3:
+            try:
+                total_gb = round(float(parts[1]) / 1024.0, 2)
+                free_gb = round(float(parts[2]) / 1024.0, 2)
+            except ValueError:
+                continue
+            if best is None or total_gb > best[1]:
+                best = (parts[0], total_gb, free_gb)
+    return best
+
+
+def _detect_vram_windows_perf(total_vram_gb: float) -> Optional[float]:
+    """Query live dedicated GPU usage via Windows performance counters."""
+    ps_cmd = (
+        "$mem = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; "
+        "if ($mem) { ($mem | Measure-Object -Property DedicatedUsage -Maximum).Maximum }"
+    )
+    out = _run_capture(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=5.0)
+    if not out:
+        return None
+    for line in out.splitlines():
+        s = line.strip()
+        if s.isdigit():
+            used_gb = int(s) / (1024.0 ** 3)
+            if total_vram_gb > 0:
+                return round(max(0.0, total_vram_gb - used_gb), 2)
+    return None
+
+
+def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
+    """Detect system RAM and GPU VRAM using the best available local probe."""
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        total_ram, free_ram = _detect_ram_windows()
+    elif sys_name == "darwin":
+        total_ram, free_ram = _detect_ram_macos()
+    else:
+        total_ram, free_ram = _detect_ram_linux()
+
+    # Apple Silicon unified memory: Metal can use ~75% of RAM as GPU memory.
+    if sys_name == "darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+        usable_vram = round(total_ram * 0.75, 2)
+        free_vram = round(min(free_ram, usable_vram), 2)
+        return HardwareInfo(
+            total_ram_gb=total_ram,
+            free_ram_gb=free_ram,
+            total_vram_gb=usable_vram,
+            free_vram_gb=free_vram,
+            gpu_name="Apple Silicon (Unified)",
+            unified_memory=True,
+            vram_source="apple-unified",
+        )
+
+    gpu_name: Optional[str] = None
+    total_vram = 0.0
+    free_vram = 0.0
+    source = "none"
+
+    if llama_server_path and llama_server_path.is_file():
+        out = _run_capture([str(llama_server_path), "--list-devices"], timeout=6.0)
+        if out:
+            parsed = parse_llama_list_devices(out)
+            if parsed:
+                gpu_name, total_vram, free_vram = parsed
+                source = "llama-server"
+                if sys_name == "windows":
+                    # On Vulkan Windows, --list-devices free MiB can reflect heap total;
+                    # refine with Windows GPU dedicated usage counter when available.
+                    perf_free = _detect_vram_windows_perf(total_vram)
+                    if perf_free is not None:
+                        free_vram = min(free_vram, perf_free) if free_vram > 0 else perf_free
+
+    if total_vram <= 0.0:
+        nv = _detect_vram_nvidia_smi()
+        if nv:
+            gpu_name, total_vram, free_vram = nv
+            source = "nvidia-smi"
+
+    return HardwareInfo(
+        total_ram_gb=total_ram,
+        free_ram_gb=free_ram,
+        total_vram_gb=total_vram,
+        free_vram_gb=free_vram,
+        gpu_name=gpu_name,
+        unified_memory=False,
+        vram_source=source,
+    )

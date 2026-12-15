@@ -1,15 +1,37 @@
-# Gguf Run
+# GGUF-Run
 
 [![Built with AIKit](https://img.shields.io/badge/built%20with-AIKit-6f42c1)](https://github.com/AegeanWorks/AIKit)
 
-Zero-friction CLI launcher for llama-server with GGUF auto-discovery and live VRAM fit checking
+Zero-friction CLI launcher for `llama-server` with GGUF auto-discovery and live VRAM fit checking. Double-click, pick a model, enter context, and launch.
 
 ## ⚡ 30-Second Cold-Start Quick Reference
 
-- **Runtime Prerequisites**: <FILL: each runtime this project needs and its minimum version>
+- **Runtime Prerequisites**: Python 3.9 or newer (standard library only, zero `pip` dependencies) and a `llama-server` binary (on `PATH`, or installed via LM Studio / [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)).
+- **Quick Launch**:
+  - **Windows**: Double-click `start.bat` (or run `python -m gguf_run`)
+  - **macOS**: Double-click `start.command` (or run `python3 -m gguf_run`)
+  - **Linux**: Run `./start.sh` (or `python3 -m gguf_run`)
+  - **Optional install**: `pip install -e .` to run `gguf-run` from anywhere
 - **Canonical Regression Shield Gate**:
 ```bash
-<FILL: the command that runs the whole test suite from this project root>
+python -m unittest discover -s tests
+```
+
+### How It Works
+
+1. **Pick a models folder once** (auto-suggests existing GGUF folders or opens a native folder picker, saved to `~/.config/gguf-run/config.json`).
+2. **Offline GGUF header inspection**: Reads each GGUF v2/v3 file's binary header in ~1 ms (layer count, KV heads, head dimensions, sliding window, quantization) to compute exact KV-cache + weights + runtime overhead VRAM at your target context — no internet required.
+3. **Live hardware fit table**: Detects free RAM and GPU VRAM (`llama-server --list-devices`, `nvidia-smi`, Windows GPU counters, or Apple Silicon unified memory) and labels each model (`fits in VRAM`, `needs VRAM freed`, `partial GPU`, `CPU/RAM only`, `may not fit`) with its recommended `-ngl` and max fitting context.
+4. **Launch & verify**: Stops any previous `llama-server` only *after* you confirm, starts detached, waits for `/health`, prints your OpenAI-compatible API (`http://127.0.0.1:8080/v1`) and Web UI URL, and optionally syncs `~/.config/opencode/opencode.json` if present.
+
+### Common CLI Commands
+
+```bash
+python -m gguf_run --list --models-dir /path/to/models       # Inspect models & VRAM fit
+python -m gguf_run --list --json                             # Machine-readable fit table
+python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
+python -m gguf_run --status                                  # Check running server & /health
+python -m gguf_run --stop                                    # Stop running llama-server
 ```
 
 ### 🛠️ AIKit Commands (run from the AIKit folder)
@@ -24,6 +46,24 @@ Zero-friction CLI launcher for llama-server with GGUF auto-discovery and live VR
 
 ```text
 gguf-run/
+├── gguf_run/
+│   ├── __init__.py           <- package version
+│   ├── __main__.py           <- `python -m gguf_run` entry point
+│   ├── gguf_meta.py          <- pure-Python GGUF v2/v3 binary header reader
+│   ├── hardware.py           <- cross-platform RAM & GPU VRAM detector
+│   ├── fit.py                <- exact KV-cache + weights VRAM fit estimator
+│   ├── discovery.py          <- llama-server & GGUF auto-discovery
+│   ├── config.py             <- atomic JSON config persistence
+│   ├── server.py             <- detached llama-server lifecycle & /health check
+│   ├── client_sync.py        <- optional OpenCode / T3 Code config sync
+│   └── cli.py                <- interactive & scriptable CLI
+├── tests/                    <- unittest suite (unit + integration)
+├── start.bat                 <- Windows double-click launcher
+├── start.command             <- macOS double-click launcher
+├── start.sh                  <- Linux launcher
+├── pyproject.toml            <- zero-dependency package metadata
+├── demo.py                   <- AI-compat scripted drive (ADR-315)
+├── inventory.py              <- AI-compat control inventory (ADR-315)
 ├── .gitattributes            <- LF line endings on every platform
 ├── .gitignore                <- transient AIKit state excluded
 ├── LICENSE                   <- Aegean License 1.1 (AL-1.1): free personal use
@@ -31,9 +71,7 @@ gguf-run/
 ├── LICENSES/                 <- REUSE license texts
 ├── REUSE.toml                <- Machine-readable SPDX metadata
 ├── README.md
-├── inventory.py              <- AI-compat inventory: kind|name|locator lines (ADR-315)
-├── demo.py                   <- AI-compat scripted drive: WORLD-DELTA lines (ADR-315)
-└── .aikit/                   <- this project's memory: record, ledger, decisions
+└── .aikit/                   <- project memory: record, ledger, decisions
 ```
 
 ## 📜 License
