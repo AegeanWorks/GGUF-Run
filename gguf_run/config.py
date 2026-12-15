@@ -59,6 +59,7 @@ class AppConfig:
     last_model: Optional[str] = None
     sync_opencode: bool = True
     hf_lookup: bool = True
+    setup_complete: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -86,6 +87,7 @@ class AppConfig:
         last_model = raw.get("last_model")
         sync_oc = raw.get("sync_opencode")
         hf_lookup = raw.get("hf_lookup")
+        setup_done = raw.get("setup_complete")
 
         return cls(
             models_dirs=tuple(dirs),
@@ -97,6 +99,7 @@ class AppConfig:
             last_model=last_model if isinstance(last_model, str) and last_model.strip() else None,
             sync_opencode=sync_oc if isinstance(sync_oc, bool) else True,
             hf_lookup=hf_lookup if isinstance(hf_lookup, bool) else True,
+            setup_complete=setup_done if isinstance(setup_done, bool) else bool(dirs),
         )
 
 

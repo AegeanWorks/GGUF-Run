@@ -11,7 +11,11 @@ from unittest.mock import patch
 
 from gguf_run.cli import parse_context_value
 from gguf_run.config import AppConfig, load_config
-from gguf_run.settings_menu import run_settings_menu
+from gguf_run.settings_menu import (
+    prompt_main_menu_action,
+    run_first_run_setup,
+    run_settings_menu,
+)
 
 
 class TestSettingsMenu(unittest.TestCase):
@@ -65,6 +69,45 @@ class TestSettingsMenu(unittest.TestCase):
 
         reloaded = load_config(path=cfg_path)
         self.assertEqual(reloaded, updated)
+
+    def test_first_run_setup_wizard_completes_and_saves(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        models_dir = self.tmp_dir / "my-ggufs"
+        models_dir.mkdir()
+
+        inputs = [
+            "b",      # Step 1: browse models folder
+            "",       # Step 2: keep auto-detect engine
+            "32k",    # Step 3: default context 32768
+            "n",      # Step 4: disable HF lookup
+        ]
+        with (
+            patch("builtins.input", side_effect=inputs),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            cfg = run_first_run_setup(
+                AppConfig(),
+                config_path=cfg_path,
+                browse_folder_fn=lambda: str(models_dir),
+                parse_ctx_fn=parse_context_value,
+                suggest_dirs_fn=lambda: [],
+                find_engine_fn=lambda _p: None,
+            )
+
+        self.assertTrue(cfg.setup_complete)
+        self.assertEqual(cfg.models_dirs, (str(models_dir.resolve()),))
+        self.assertEqual(cfg.default_ctx, 32768)
+        self.assertFalse(cfg.hf_lookup)
+        self.assertEqual(load_config(path=cfg_path), cfg)
+
+    def test_main_menu_action_mapping(self) -> None:
+        status = {"running": False, "ready": False, "host": "127.0.0.1", "port": 8080}
+        for typed, expected in [("", "launch"), ("1", "launch"), ("2", "quick"), ("5", "settings"), ("6", "setup"), ("0", "quit")]:
+            with (
+                patch("builtins.input", side_effect=[typed]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(prompt_main_menu_action(AppConfig(), status), expected)
 
 
 if __name__ == "__main__":

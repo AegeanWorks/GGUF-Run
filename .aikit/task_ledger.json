@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797363122.49967,
-    "completed_head": "de92b8bc458edf18b805e74e42e1b87e4c2e3225",
-    "completed_tree": "b2b3f99d5ff8186928e997c570b164d996fac3ac",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797370321.29074,
+    "lease_until": 1797370546.4049,
     "owner": "antigravity:1ca9357d",
     "started_by": "antigravity:1ca9357d",
-    "status": "completed",
-    "task_id": "T4",
-    "updated_at": 1797363121.29074,
+    "status": "in_progress",
+    "task_id": "T5",
+    "updated_at": 1797363346.4049,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -265,6 +262,48 @@
       "task_id": "T4",
       "timestamp": 1797363122.49967,
       "timestamp_str": "2026-12-15 22:32:02"
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "description": "[1/3] Add First-Run Setup wizard (auto on fresh config or --setup) and interactive Main Menu (Launch, Quick-Launch last, Status, Stop, Settings, Setup, Exit), add unit tests + README docs, pass gates and push",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "First-time users get a guided 4-step setup wizard and returning users get a clean Main Menu with 1-keystroke launch, status, stop, settings, and setup",
+        "mitigation": "Backward-compatible AppConfig.from_dict infers setup_complete from existing models_dirs if field missing; atomic saves; full unittest coverage",
+        "risks": "Contract: AppConfig adds setup_complete boolean; Dependency: none; Concurrency: none; State: config.json persistence",
+        "why": "User requested a dedicated Main Menu and First-Run Setup experience for gguf-run"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "a7484b2eccb5bbe5c2c4de1e3b3af68938e0747b7690ab33db2b1706a7e209f9",
+      "status": "in_progress",
+      "task_id": "T5",
+      "timestamp": 1797363282.88927,
+      "timestamp_str": "2026-12-15 22:34:42",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "checklists": "passed",
+      "description": "[3/3] 6/6 AIKit gates passed (20 tests in 0.5s); added First-Run Setup wizard and interactive Main Menu",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T5",
+      "timestamp": 1797363346.4049,
+      "timestamp_str": "2026-12-15 22:35:46",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1

@@ -19,7 +19,11 @@ from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
 from gguf_run.hf_lookup import enrich_models_with_hf
 from gguf_run.server import get_server_status, start_server, stop_server
-from gguf_run.settings_menu import run_settings_menu
+from gguf_run.settings_menu import (
+    prompt_main_menu_action,
+    run_first_run_setup,
+    run_settings_menu,
+)
 
 
 def parse_context_value(raw: str) -> Optional[int]:
@@ -316,6 +320,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Open the interactive settings menu and save preferences.",
     )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Run the interactive first-time setup wizard.",
+    )
     return parser
 
 
@@ -373,6 +382,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0
 
+    if args.setup:
+        run_first_run_setup(
+            cfg,
+            config_path=args.config,
+            browse_folder_fn=_pick_folder_dialog,
+            parse_ctx_fn=parse_context_value,
+        )
+        return 0
+
     ctx = cfg.default_ctx
     if args.ctx:
         parsed_ctx = parse_context_value(args.ctx)
@@ -396,18 +414,92 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         not args.list and not args.model and sys.stdin.isatty()
     )
 
-    if not dirs:
-        if interactive_mode:
-            cfg = _prompt_models_dirs(cfg, args.config)
-            dirs = [Path(d) for d in cfg.models_dirs]
-        else:
-            suggested = suggest_model_dirs()
-            if suggested:
-                dirs = suggested
+    # First-run setup wizard when starting interactively without a completed config
+    if interactive_mode and not args.models_dirs and (not cfg.setup_complete or not cfg.models_dirs):
+        cfg = run_first_run_setup(
+            cfg,
+            config_path=args.config,
+            browse_folder_fn=_pick_folder_dialog,
+            parse_ctx_fn=parse_context_value,
+        )
+        dirs = [Path(d) for d in cfg.models_dirs]
+        if not args.ctx:
+            ctx = cfg.default_ctx
+    elif not dirs:
+        suggested = suggest_model_dirs()
+        if suggested:
+            dirs = suggested
 
     hf_enabled = cfg.hf_lookup and not args.no_hf
     llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
     hw = detect_hardware(llama_path)
+
+    # Interactive Main Menu before scanning/launching
+    if interactive_mode and not args.model and not args.list:
+        while True:
+            _print_hardware_banner(hw, llama_path)
+            srv_status = get_server_status(host=host, port=port)
+            action = prompt_main_menu_action(cfg, srv_status)
+            if action == "quit":
+                return 0
+            if action == "status":
+                if srv_status["running"]:
+                    state_word = "ready" if srv_status["ready"] else srv_status["health"]
+                    print(
+                        f"\nRunning ({state_word}): {srv_status.get('model_name') or 'llama-server'} "
+                        f"on http://{srv_status['host']}:{srv_status['port']}/v1 "
+                        f"(PID {srv_status.get('pid')}, log: {srv_status.get('log_path')})"
+                    )
+                else:
+                    print(f"\nStopped: no llama-server responding on http://{host}:{port}")
+                continue
+            if action == "stop":
+                stopped = stop_server(host=host, port=port, stop_all_llama_servers=True)
+                if stopped:
+                    print(f"\nStopped llama-server (PID {', '.join(str(p) for p in stopped)}).")
+                else:
+                    print("\nStopped any running llama-server processes.")
+                continue
+            if action == "settings":
+                cfg = run_settings_menu(
+                    cfg,
+                    config_path=args.config,
+                    browse_folder_fn=_pick_folder_dialog,
+                    parse_ctx_fn=parse_context_value,
+                )
+                host = args.host or cfg.default_host
+                port = args.port or cfg.default_port
+                alias = args.alias or cfg.alias
+                if not args.ctx:
+                    ctx = cfg.default_ctx
+                hf_enabled = cfg.hf_lookup and not args.no_hf
+                dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
+                llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
+                hw = detect_hardware(llama_path)
+                continue
+            if action == "setup":
+                cfg = run_first_run_setup(
+                    cfg,
+                    config_path=args.config,
+                    browse_folder_fn=_pick_folder_dialog,
+                    parse_ctx_fn=parse_context_value,
+                )
+                if not args.ctx:
+                    ctx = cfg.default_ctx
+                hf_enabled = cfg.hf_lookup and not args.no_hf
+                dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
+                llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
+                hw = detect_hardware(llama_path)
+                continue
+            if action == "quick":
+                if cfg.last_model and Path(cfg.last_model).is_file():
+                    args.model = cfg.last_model
+                    break
+                print("\nNo previous model found yet. Choose [1] to pick a model.")
+                continue
+            if action == "launch":
+                break
+
     models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
     rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
 

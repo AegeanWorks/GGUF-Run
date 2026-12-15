@@ -23,7 +23,7 @@ python -m unittest discover -s tests
 
 ### How It Works
 
-1. **Pick a models folder once** (auto-suggests existing GGUF folders or opens a native folder picker, saved to `~/.config/gguf-run/config.json`).
+1. **First-run Setup Wizard & Main Menu**: On first launch (or with `--setup`), a 4-step wizard sets your models folder (with native folder browse `b`), `llama-server` binary, default context, and Hugging Face lookup preference. On every run after that, the Main Menu lets you launch/switch models, quick-launch your last model, check/stop the server, or open Settings (`--settings`).
 2. **Offline GGUF header inspection & model type classification**: Reads each GGUF v2/v3 file's binary header in ~1 ms (layer count, KV heads, head dimensions, sliding window, quantization) to compute exact KV-cache + weights + runtime overhead VRAM, classifies each model's role (`chat`, `code`, `vision`, `reason`, `embed`, `image`, `audio`), and optionally enriches metadata from the Hugging Face Hub API with local caching (`~/.config/gguf-run/hf_cache.json`, pass `--no-hf` to run strictly offline).
 3. **Live hardware fit table**: Detects free RAM and GPU VRAM (`llama-server --list-devices`, `nvidia-smi`, Windows GPU counters, or Apple Silicon unified memory) and labels each model (`fits in VRAM`, `needs VRAM freed`, `partial GPU`, `CPU/RAM only`, `may not fit`) with its recommended `-ngl` and max fitting context.
 4. **Launch & verify**: Stops any previous `llama-server` only *after* you confirm, starts detached, waits for `/health`, prints your OpenAI-compatible API (`http://127.0.0.1:8080/v1`) and Web UI URL, and optionally syncs `~/.config/opencode/opencode.json` if present.
@@ -34,6 +34,7 @@ python -m unittest discover -s tests
 python -m gguf_run --list --models-dir /path/to/models       # Inspect models & VRAM fit
 python -m gguf_run --list --json                             # Machine-readable fit table
 python -m gguf_run --settings                                # Open interactive settings menu
+python -m gguf_run --setup                                   # Re-run first-time setup wizard
 python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
 python -m gguf_run --status                                  # Check running server & /health
 python -m gguf_run --stop                                    # Stop running llama-server

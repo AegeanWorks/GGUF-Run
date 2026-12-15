@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `20`
 - **Total Classes**: `13`
-- **Total Top-Level Functions**: `75`
-- **Total Class Methods**: `29`
-- **Total Source Lines**: `3164`
+- **Total Top-Level Functions**: `77`
+- **Total Class Methods**: `31`
+- **Total Source Lines**: `3490`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`20` module(s))
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `648` lines
+**Size**: `740` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -80,7 +80,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `121` lines
+**Size**: `124` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -221,9 +221,11 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive settings menu for gguf-run.*
 
-**Size**: `180` lines
+**Size**: `368` lines
 
 **Functions:**
+- `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
+- `def prompt_main_menu_action(cfg, server_status)` - *Display the interactive Main Menu and return the chosen action key.*
 - `def _on_off(flag)`
 - `def _print_settings(cfg, config_path)`
 - `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu, saving every change atomically.*
@@ -316,11 +318,13 @@
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `71` lines
+**Size**: `114` lines
 
 **Classes:**
 - `class TestSettingsMenu`
   - Method `.setUp()`
   - Method `.test_settings_menu_updates_and_persists_all_options()`
+  - Method `.test_first_run_setup_wizard_completes_and_saves()`
+  - Method `.test_main_menu_action_mapping()`
 
 ---
