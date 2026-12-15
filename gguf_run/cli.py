@@ -509,10 +509,83 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
     hw = detect_hardware(llama_path)
 
-    # Interactive Main Menu before scanning/launching (in-place redraw, no scrolling)
-    if interactive_mode and not args.model and not args.list:
+    def _scan_models(scan_dirs: list[Path], show_progress: bool) -> list[GgufMetadata]:
+        if show_progress:
+            print("\n  Scanning GGUF models (including subfolders)...", flush=True)
+        found = discover_gguf_models(scan_dirs)
+        if show_progress:
+            print(f"  Found {len(found)} GGUF model(s).", flush=True)
+        return enrich_models_with_hf(
+            found,
+            enabled=hf_enabled,
+            on_progress=(lambda msg: print(f"  {msg}", flush=True)) if show_progress else None,
+        )
+
+    models: list[GgufMetadata] = []
+    rows: list[tuple[GgufMetadata, FitEstimate]] = []
+    selected_meta: Optional[GgufMetadata] = None
+    selected_fit: Optional[FitEstimate] = None
+
+    if args.list or args.model:
+        models = _scan_models(dirs, show_progress=False)
+        rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+
+    if args.list:
+        if args.as_json:
+            payload = {
+                "hardware": {
+                    "total_ram_gb": hw.total_ram_gb,
+                    "free_ram_gb": hw.free_ram_gb,
+                    "total_vram_gb": hw.total_vram_gb,
+                    "free_vram_gb": hw.free_vram_gb,
+                    "gpu_name": hw.gpu_name,
+                    "unified_memory": hw.unified_memory,
+                },
+                "llama_server": str(llama_path) if llama_path else None,
+                "ctx": ctx,
+                "models": [
+                    {
+                        "name": m.display_name,
+                        "path": str(m.path),
+                        "model_type": m.model_type,
+                        "hf_repo": m.hf_repo,
+                        "architecture": m.architecture,
+                        "quantization": m.quantization,
+                        "size_gb": f.weights_gb,
+                        "kv_cache_gb": f.kv_cache_gb,
+                        "est_vram_gb": f.total_gb,
+                        "max_fit_context": f.max_fit_context,
+                        "recommended_gpu_layers": f.recommended_gpu_layers,
+                        "status": f.status,
+                        "status_label": f.status_label,
+                        "exact_kv": f.exact_kv,
+                    }
+                    for m, f in rows
+                ],
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
+        _print_hardware_banner(hw, llama_path)
+        if not rows:
+            print("\nNo GGUF models found. Pass --models-dir <folder> or run interactively.")
+            return 0
+        _print_models_table(rows, ctx=ctx, last_model=cfg.last_model)
+        return 0
+
+    if args.model:
+        selected_meta = resolve_model_choice(args.model, models)
+        if selected_meta is None:
+            print(
+                f"Error: Could not match model '{args.model}'. "
+                "Why: no discovered GGUF matched uniquely and path does not exist. "
+                "Fix: run `gguf-run --list` to see available models or pass a full .gguf path.",
+                file=sys.stderr,
+            )
+            return 2
+        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+    elif interactive_mode:
         menu_notice: Optional[str] = None
-        while True:
+        while selected_meta is None:
             srv_status = get_server_status(host=host, port=port)
             oc_status = get_opencode_integration_status(alias=alias)
             action = prompt_main_menu_action(
@@ -568,6 +641,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
                 llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
                 hw = detect_hardware(llama_path)
+                models = []
+                rows = []
                 menu_notice = "Settings updated."
                 continue
             if action == "setup":
@@ -586,179 +661,153 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
                 llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
                 hw = detect_hardware(llama_path)
+                models = []
+                rows = []
                 menu_notice = "First-time setup saved."
                 continue
             if action == "quick":
                 if cfg.last_model and Path(cfg.last_model).is_file():
-                    args.model = cfg.last_model
+                    from gguf_run.gguf_meta import read_gguf_metadata
+
+                    selected_meta = read_gguf_metadata(Path(cfg.last_model).resolve())
+                    selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
                     break
                 menu_notice = "No previous model found yet. Choose [1] to pick a model."
                 continue
-            if action == "launch":
-                break
 
-    models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
-    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
-
-    if args.list:
-        if args.as_json:
-            payload = {
-                "hardware": {
-                    "total_ram_gb": hw.total_ram_gb,
-                    "free_ram_gb": hw.free_ram_gb,
-                    "total_vram_gb": hw.total_vram_gb,
-                    "free_vram_gb": hw.free_vram_gb,
-                    "gpu_name": hw.gpu_name,
-                    "unified_memory": hw.unified_memory,
-                },
-                "llama_server": str(llama_path) if llama_path else None,
-                "ctx": ctx,
-                "models": [
-                    {
-                        "name": m.display_name,
-                        "path": str(m.path),
-                        "model_type": m.model_type,
-                        "hf_repo": m.hf_repo,
-                        "architecture": m.architecture,
-                        "quantization": m.quantization,
-                        "size_gb": f.weights_gb,
-                        "kv_cache_gb": f.kv_cache_gb,
-                        "est_vram_gb": f.total_gb,
-                        "max_fit_context": f.max_fit_context,
-                        "recommended_gpu_layers": f.recommended_gpu_layers,
-                        "status": f.status,
-                        "status_label": f.status_label,
-                        "exact_kv": f.exact_kv,
-                    }
-                    for m, f in rows
-                ],
-            }
-            print(json.dumps(payload, indent=2))
-            return 0
-        _print_hardware_banner(hw, llama_path)
-        if not rows:
-            print("\nNo GGUF models found. Pass --models-dir <folder> or run interactively.")
-            return 0
-        _print_models_table(rows, ctx=ctx, last_model=cfg.last_model)
-        return 0
-
-    selected_meta: Optional[GgufMetadata] = None
-    selected_fit: Optional[FitEstimate] = None
-
-    if args.model:
-        selected_meta = resolve_model_choice(args.model, models)
-        if selected_meta is None:
-            print(
-                f"Error: Could not match model '{args.model}'. "
-                "Why: no discovered GGUF matched uniquely and path does not exist. "
-                "Fix: run `gguf-run --list` to see available models or pass a full .gguf path.",
-                file=sys.stderr,
-            )
-            return 2
-        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
-    elif interactive_mode:
-        picker_notice: Optional[str] = None
-        while True:
-            clear_screen()
-            for line in render_banner(__version__, "Select Model & Context"):
-                print(line)
-            print("")
-            for line in render_box("Hardware", _hardware_summary_lines(hw, llama_path)):
-                print(line)
-            if picker_notice:
-                print(f"\n  {cyan('>')} {picker_notice}")
-                picker_notice = None
+            # action == "launch": enter model picker (with 'm'/'0' to return to Main Menu)
             if not rows:
-                print("\nNo .gguf files found in:", ", ".join(str(d) for d in dirs) or "(none)")
-                cfg = _prompt_models_dirs(cfg, args.config)
-                dirs = [Path(d) for d in cfg.models_dirs]
-                models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
+                models = _scan_models(dirs, show_progress=True)
                 rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+
+            picker_notice: Optional[str] = None
+            filter_query = ""
+            while True:
+                clear_screen()
+                for line in render_banner(__version__, "Select Model & Context"):
+                    print(line)
+                print("")
+                for line in render_box("Hardware", _hardware_summary_lines(hw, llama_path)):
+                    print(line)
+                if picker_notice:
+                    print(f"\n  {cyan('>')} {picker_notice}")
+                    picker_notice = None
                 if not rows:
-                    print("Still no .gguf files found. Exiting.")
-                    return 1
-
-            _print_models_table(rows, ctx=ctx, last_model=cfg.last_model, colorize=True)
-            print("")
-            default_idx: Optional[int] = None
-            if cfg.last_model:
-                for idx, (m, _f) in enumerate(rows, start=1):
-                    if str(m.path) == cfg.last_model:
-                        default_idx = idx
-                        break
-            hint = f" [Enter = {default_idx}]" if default_idx else ""
-            try:
-                choice = input(
-                    f"Pick model (1-{len(rows)}, name, 'b' browse, 's' settings, 'q' quit){hint}: "
-                ).strip()
-            except EOFError:
-                return 0
-
-            if choice.lower() in ("q", "quit", "exit"):
-                return 0
-            if choice.lower() in ("s", "settings", "config"):
-                cfg = run_settings_menu(
-                    cfg,
-                    config_path=args.config,
-                    browse_folder_fn=_pick_folder_dialog,
-                    parse_ctx_fn=parse_context_value,
-                )
-                host = args.host or cfg.default_host
-                port = args.port or cfg.default_port
-                alias = args.alias or cfg.alias
-                if not args.ctx:
-                    ctx = cfg.default_ctx
-                hf_enabled = cfg.hf_lookup and not args.no_hf
-                dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
-                llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
-                hw = detect_hardware(llama_path)
-                models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
-                rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
-                continue
-            if choice.lower() in ("b", "browse"):
-                picked = _pick_folder_dialog()
-                if picked:
-                    cfg = _save_selected_models_dir(cfg, Path(picked), args.config)
+                    print("\nNo .gguf files found in:", ", ".join(str(d) for d in dirs) or "(none)")
+                    cfg = _prompt_models_dirs(cfg, args.config)
                     dirs = [Path(d) for d in cfg.models_dirs]
-                    models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
+                    models = _scan_models(dirs, show_progress=True)
                     rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
-                else:
-                    print("  No folder selected.")
-                continue
-            if choice.lower() in ("p", "path", "dir"):
-                cfg = _prompt_models_dirs(cfg, args.config)
-                dirs = [Path(d) for d in cfg.models_dirs]
-                models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
-                rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
-                continue
-            if not choice and default_idx is not None:
-                choice = str(default_idx)
+                    if not rows:
+                        menu_notice = "No .gguf files found in selected folder."
+                        break
 
-            selected_meta = resolve_model_choice(choice, models)
-            if selected_meta is None:
-                print(f"  Unknown selection '{choice}'. Try a number 1-{len(rows)}.")
-                continue
+                visible_rows = rows
+                if filter_query:
+                    fq = filter_query.lower()
+                    visible_rows = [
+                        (m, f)
+                        for m, f in rows
+                        if fq in m.display_name.lower()
+                        or fq in m.path.name.lower()
+                        or fq in (m.model_type or "").lower()
+                        or fq in (m.quantization or "").lower()
+                    ]
+                    print(f"\n  Filter: '{filter_query}' ({len(visible_rows)}/{len(rows)} shown; type '/' to clear)")
 
-            selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
-            max_hint = (
-                f", max fit {format_ctx(selected_fit.max_fit_context)}"
-                if selected_fit.max_fit_context
-                else ""
-            )
-            try:
-                ctx_raw = input(
-                    f"Context tokens [Enter = {ctx}{max_hint}, e.g. 8k, 16k, 32k, 64k]: "
-                ).strip()
-            except EOFError:
-                ctx_raw = ""
-            if ctx_raw:
-                parsed = parse_context_value(ctx_raw)
-                if parsed is not None:
-                    ctx = parsed
-                    selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
-                else:
-                    print(f"  Ignoring invalid context '{ctx_raw}'; keeping {ctx}.")
-            break
+                _print_models_table(visible_rows, ctx=ctx, last_model=cfg.last_model, colorize=True)
+                print("")
+                default_idx: Optional[int] = None
+                if cfg.last_model:
+                    for idx, (m, _f) in enumerate(visible_rows, start=1):
+                        if str(m.path) == cfg.last_model:
+                            default_idx = idx
+                            break
+                hint = f" [Enter = {default_idx}]" if default_idx else ""
+                try:
+                    choice = input(
+                        f"Pick model (1-{len(visible_rows)}, /search, 'b' browse, 's' settings, 'm' menu, 'q' quit){hint}: "
+                    ).strip()
+                except EOFError:
+                    return 0
+
+                if choice.lower() in ("q", "quit", "exit"):
+                    return 0
+                if choice.lower() in ("0", "m", "menu", "back"):
+                    break
+                if choice.startswith("/"):
+                    filter_query = choice[1:].strip()
+                    continue
+                if choice.lower() in ("s", "settings", "config"):
+                    cfg = run_settings_menu(
+                        cfg,
+                        config_path=args.config,
+                        browse_folder_fn=_pick_folder_dialog,
+                        parse_ctx_fn=parse_context_value,
+                    )
+                    host = args.host or cfg.default_host
+                    port = args.port if args.port is not None else cfg.default_port
+                    alias = args.alias or cfg.alias
+                    if not args.ctx:
+                        ctx = cfg.default_ctx
+                    hf_enabled = cfg.hf_lookup and not args.no_hf
+                    dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
+                    llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
+                    hw = detect_hardware(llama_path)
+                    models = _scan_models(dirs, show_progress=True)
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    continue
+                if choice.lower() in ("b", "browse"):
+                    picked = _pick_folder_dialog()
+                    if picked:
+                        cfg = _save_selected_models_dir(cfg, Path(picked), args.config)
+                        dirs = [Path(d) for d in cfg.models_dirs]
+                        filter_query = ""
+                        models = _scan_models(dirs, show_progress=True)
+                        rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    else:
+                        picker_notice = "No folder selected."
+                    continue
+                if choice.lower() in ("p", "path", "dir"):
+                    cfg = _prompt_models_dirs(cfg, args.config)
+                    dirs = [Path(d) for d in cfg.models_dirs]
+                    filter_query = ""
+                    models = _scan_models(dirs, show_progress=True)
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    continue
+                if not choice:
+                    if default_idx is not None:
+                        choice = str(default_idx)
+                    else:
+                        picker_notice = f"Enter a model number (1-{len(visible_rows)}), '/query' to filter, or 'm' for Main Menu."
+                        continue
+
+                visible_models = [m for m, _f in visible_rows]
+                selected_meta = resolve_model_choice(choice, visible_models)
+                if selected_meta is None:
+                    picker_notice = f"Unknown selection '{choice}'. Try 1-{len(visible_rows)}, '/query', or 'm' for Main Menu."
+                    continue
+
+                selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+                max_hint = (
+                    f", max fit {format_ctx(selected_fit.max_fit_context)}"
+                    if selected_fit.max_fit_context
+                    else ""
+                )
+                try:
+                    ctx_raw = input(
+                        f"Context tokens [Enter = {ctx}{max_hint}, e.g. 8k, 16k, 32k, 64k]: "
+                    ).strip()
+                except EOFError:
+                    ctx_raw = ""
+                if ctx_raw:
+                    parsed = parse_context_value(ctx_raw)
+                    if parsed is not None:
+                        ctx = parsed
+                        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+                    else:
+                        print(f"  Ignoring invalid context '{ctx_raw}'; keeping {ctx}.")
+                break
     else:
         print(
             "Error: No model specified in non-interactive mode. "

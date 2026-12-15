@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import platform
 import re
+import subprocess
 import sys
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -53,11 +54,16 @@ def colors_enabled() -> bool:
 
 
 def clear_screen() -> None:
-    """Clear the terminal and move cursor home when running in an interactive TTY."""
+    """Clear the terminal buffer and move cursor home when running in an interactive TTY."""
     if not is_tty():
         return
+    if platform.system().lower() == "windows":
+        try:
+            subprocess.run(["cmd", "/c", "cls"], timeout=2.0, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     _enable_windows_vt()
-    sys.stdout.write("\x1b[2J\x1b[H")
+    sys.stdout.write("\x1b[3J\x1b[2J\x1b[H")
     sys.stdout.flush()
 
 

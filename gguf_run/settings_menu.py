@@ -216,7 +216,17 @@ def prompt_main_menu_action(
             f"OpenCode: {yellow('NOT LINKED')} (press [6] to enable 1-click local models in T3 Code)"
         )
 
-    for line in render_box("System & Status", status_lines):
+    from gguf_run.tui import visible_len
+
+    box_width = max(
+        76,
+        *(visible_len(line) + 2 for line in status_lines),
+        *(visible_len(line) + 2 for line in [
+            f"  {bold('[1]')} Launch / Switch Model    {dim('(scan GGUF models & VRAM fit)')}",
+            f"  {bold('[5]')} Settings                 {dim('(folders, engine, ctx, port, toggles)')}",
+        ]),
+    )
+    for line in render_box("System & Status", status_lines, min_width=box_width):
         print(line)
 
     if notice:
@@ -237,7 +247,7 @@ def prompt_main_menu_action(
         f"  {bold('[0]')} Exit",
     ]
     print("")
-    for line in render_box("Main Menu", menu_lines):
+    for line in render_box("Main Menu", menu_lines, min_width=box_width):
         print(line)
 
     while True:

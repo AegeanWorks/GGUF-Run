@@ -71,6 +71,28 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
         raw = json.loads(cache_file.read_text(encoding="utf-8"))
         self.assertEqual(len(raw), 1)
 
+    def test_enrich_models_caches_misses_to_avoid_repeat_network_stalls(self) -> None:
+        cache_file = self.tmp_dir / "hf_miss_cache.json"
+        meta = GgufMetadata(
+            path=self.tmp_dir / "custom-local-model.gguf",
+            file_size_bytes=1024,
+            display_name="Custom Local Model",
+            model_type="chat",
+        )
+        progress_msgs: list[str] = []
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", return_value=None) as mock_fetch:
+            enrich_models_with_hf(
+                [meta],
+                enabled=True,
+                cache_path=cache_file,
+                on_progress=progress_msgs.append,
+            )
+            self.assertEqual(mock_fetch.call_count, 1)
+            self.assertEqual(len(progress_msgs), 1)
+            # Second run must NOT re-query HF for the cached miss
+            enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+            self.assertEqual(mock_fetch.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

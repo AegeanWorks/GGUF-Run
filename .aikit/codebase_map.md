@@ -9,8 +9,8 @@
 - **Total Python Modules**: `22`
 - **Total Classes**: `15`
 - **Total Top-Level Functions**: `102`
-- **Total Class Methods**: `41`
-- **Total Source Lines**: `4446`
+- **Total Class Methods**: `42`
+- **Total Source Lines**: `4539`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`22` module(s))
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `863` lines
+**Size**: `912` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -185,7 +185,7 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `255` lines
+**Size**: `261` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
@@ -201,7 +201,7 @@
 - `def _info_from_hf_record(record, meta)`
 - `def fetch_hf_model_info(meta, *, timeout)` - *Query Hugging Face Hub API for a GGUF model (direct repo_id with search fallback).*
 - `def _cache_key(meta)`
-- `def enrich_models_with_hf(models, *, enabled, cache_path, timeout, max_lookups)` - *Enrich discovered GGUF models with cached Hugging Face Hub metadata.*
+- `def enrich_models_with_hf(models, *, enabled, cache_path, timeout, max_lookups, on_progress)` - *Enrich discovered GGUF models with cached Hugging Face Hub metadata.*
 
 ---
 
@@ -231,7 +231,7 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `457` lines
+**Size**: `467` lines
 
 **Functions:**
 - `def _on_off(flag)`
@@ -245,13 +245,13 @@
 ### [`gguf_run/tui.py`](gguf_run/tui.py)
 > *Zero-dependency terminal UI helpers: ASCII art banner, ANSI styling, and in-place redraw.*
 
-**Size**: `143` lines
+**Size**: `149` lines
 
 **Functions:**
 - `def _enable_windows_vt()`
 - `def is_tty()`
 - `def colors_enabled()`
-- `def clear_screen()` - *Clear the terminal and move cursor home when running in an interactive TTY.*
+- `def clear_screen()` - *Clear the terminal buffer and move cursor home when running in an interactive TTY.*
 - `def visible_len(text)`
 - `def _style(text, code)`
 - `def bold(text)`
@@ -341,7 +341,7 @@
 ### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
 > *Unit tests for model type classification and cached Hugging Face lookup.*
 
-**Size**: `76` lines
+**Size**: `98` lines
 
 **Classes:**
 - `class TestHfLookupAndModelTypes`
@@ -349,6 +349,7 @@
   - Method `.test_extract_hf_repo_id()`
   - Method `.test_classify_model_type_from_headers_and_hf_pipeline()`
   - Method `.test_enrich_models_uses_and_persists_cache()`
+  - Method `.test_enrich_models_caches_misses_to_avoid_repeat_network_stalls()`
 
 ---
 

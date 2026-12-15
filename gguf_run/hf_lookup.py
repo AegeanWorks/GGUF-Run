@@ -18,8 +18,8 @@ from gguf_run.gguf_meta import GgufMetadata, classify_model_type
 HF_API_BASE = "https://huggingface.co/api/models"
 HF_ALLOWED_HOST = "huggingface.co"
 MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
-DEFAULT_TIMEOUT_SECONDS = 2.5
-MAX_UNCACHED_LOOKUPS_PER_RUN = 12
+DEFAULT_TIMEOUT_SECONDS = 1.5
+MAX_UNCACHED_LOOKUPS_PER_RUN = 6
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
 _QUANT_STRIP_RE = re.compile(
     r"[-_. ](?:I?Q[1-8]_[0-9A-Z_]+|BF16|F16|F32|GGUF|TQ[12]_0|MXFP4)\b",
@@ -178,12 +178,13 @@ def enrich_models_with_hf(
     cache_path: Optional[Path] = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_lookups: int = MAX_UNCACHED_LOOKUPS_PER_RUN,
+    on_progress: Optional[Any] = None,
 ) -> list[GgufMetadata]:
     """Enrich discovered GGUF models with cached Hugging Face Hub metadata.
 
     Always applies cached entries instantly. Queries Hugging Face only for
-    uncached unique keys up to max_lookups when enabled=True, failing silently
-    when offline.
+    uncached unique keys up to max_lookups when enabled=True, caching both
+    hits and misses so subsequent runs are instant.
     """
     if not models:
         return models
@@ -203,7 +204,9 @@ def enrich_models_with_hf(
                 break
 
         if to_fetch:
-            workers = min(4, len(to_fetch))
+            if callable(on_progress):
+                on_progress(f"Checking Hugging Face metadata for {len(to_fetch)} new model(s)...")
+            workers = min(6, len(to_fetch))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 future_map = {
                     key: pool.submit(fetch_hf_model_info, meta, timeout=timeout)
@@ -221,6 +224,9 @@ def enrich_models_with_hf(
                             "model_type": info.model_type,
                             "tags": list(info.tags),
                         }
+                        cache_dirty = True
+                    else:
+                        cache[key] = {"not_found": True}
                         cache_dirty = True
 
             if cache_dirty:
