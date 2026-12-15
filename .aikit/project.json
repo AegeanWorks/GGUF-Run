@@ -24,7 +24,10 @@
     "cli"
   ],
   "ui_checked_at": "2026-12-15",
-  "ui_evidence": [],
+  "ui_evidence": [
+    "gguf_run/client_sync.py",
+    "gguf_run/settings_menu.py"
+  ],
   "ui_kind": "cli",
   "ui_required": false,
   "ui_source": "detected"
