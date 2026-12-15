@@ -7,8 +7,26 @@ name = "gguf-run"
 version = "0.1.0"
 description = "Zero-friction CLI launcher for llama-server with GGUF auto-discovery and live VRAM fit checking"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.9"
 dependencies = []
+keywords = ["llama-cpp", "gguf", "local-llm", "cli", "vram", "llama-server"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/AegeanWorks/GGUF-Run"
+Repository = "https://github.com/AegeanWorks/GGUF-Run"
+Issues = "https://github.com/AegeanWorks/GGUF-Run/issues"
 
 [project.scripts]
 gguf-run = "gguf_run.cli:main"

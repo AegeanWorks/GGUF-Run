@@ -89,16 +89,26 @@ def find_llama_server(configured_path: Optional[str] = None) -> Optional[Path]:
 
 
 def is_runnable_gguf(path: Path) -> bool:
-    """Return True if path is a primary runnable GGUF model (not mmproj or shard >1)."""
+    """Return True if path is a primary runnable GGUF model (not mmproj or incomplete/secondary shard)."""
     name = path.name
     if not name.lower().endswith(".gguf"):
         return False
     if _MMPROJ_RE.search(name):
         return False
-    shard = _MULTIPART_SHARD_RE.search(name)
-    if shard and int(shard.group(1)) > 1:
+    if not path.is_file():
         return False
-    return path.is_file()
+    shard = _MULTIPART_SHARD_RE.search(name)
+    if shard:
+        part_num = int(shard.group(1))
+        total_parts = int(shard.group(2))
+        if part_num != 1 or total_parts < 1:
+            return False
+        prefix = name[: shard.start()]
+        for idx in range(2, total_parts + 1):
+            sibling = path.parent / f"{prefix}-{idx:05d}-of-{total_parts:05d}.gguf"
+            if not sibling.is_file():
+                return False
+    return True
 
 
 def _iter_gguf_files(directory: Path) -> Iterable[Path]:

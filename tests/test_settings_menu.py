@@ -100,6 +100,21 @@ class TestSettingsMenu(unittest.TestCase):
         self.assertFalse(cfg.hf_lookup)
         self.assertEqual(load_config(path=cfg_path), cfg)
 
+    def test_first_run_setup_eof_does_not_mark_complete(self) -> None:
+        cfg_path = self.tmp_dir / "eof_config.json"
+        with (
+            patch("builtins.input", side_effect=EOFError),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            cfg = run_first_run_setup(
+                AppConfig(),
+                config_path=cfg_path,
+                suggest_dirs_fn=lambda: [],
+                find_engine_fn=lambda _p: None,
+            )
+        self.assertFalse(cfg.setup_complete)
+        self.assertFalse(cfg_path.exists())
+
     def test_main_menu_action_mapping(self) -> None:
         status = {"running": False, "ready": False, "host": "127.0.0.1", "port": 8080}
         for typed, expected in [("", "launch"), ("1", "launch"), ("2", "quick"), ("5", "settings"), ("6", "setup"), ("0", "quit")]:

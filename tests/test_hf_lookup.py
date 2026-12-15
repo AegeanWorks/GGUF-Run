@@ -34,6 +34,9 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
         self.assertEqual(classify_model_type("flux-abliterated-v2"), "image")
         self.assertEqual(classify_model_type("Kokoro-82M"), "audio")
         self.assertEqual(classify_model_type("Llama 3.2 3B Instruct"), "chat")
+        # Words containing 'code' as a substring must NOT be misclassified as 'code'
+        self.assertEqual(classify_model_type("Universal-Decoder-7B"), "chat")
+        self.assertEqual(classify_model_type("Unicode-Chat-8B"), "chat")
         self.assertEqual(
             classify_model_type("Generic Model", pipeline_tag="image-text-to-text"),
             "vision",

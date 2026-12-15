@@ -288,7 +288,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Emit machine-readable JSON (with --list or --status).",
     )
     parser.add_argument("--status", action="store_true", help="Show running llama-server status.")
-    parser.add_argument("--stop", action="store_true", help="Stop the running llama-server.")
+    parser.add_argument("--stop", action="store_true", help="Stop the tracked llama-server.")
+    parser.add_argument(
+        "--stop-all",
+        action="store_true",
+        help="With --stop or launch, stop all llama-server processes on this machine.",
+    )
+    parser.add_argument(
+        "--flash-attn",
+        "-fa",
+        action="store_true",
+        help="Enable Flash Attention (--flash-attn on) when starting llama-server.",
+    )
+    parser.add_argument(
+        "--server-arg",
+        action="append",
+        dest="server_args",
+        default=[],
+        help="Extra raw argument passed to llama-server (repeatable, e.g. --server-arg=--parallel --server-arg=2).",
+    )
     parser.add_argument(
         "--no-sync",
         action="store_true",
@@ -342,12 +360,27 @@ def _parse_gpu_layers_arg(raw: str, recommended: int) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    try:
+        return _main_impl(argv)
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+
+
+def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     cfg = load_config(path=args.config)
     host = args.host or cfg.default_host
-    port = args.port or cfg.default_port
+    port = args.port if args.port is not None else cfg.default_port
+    if not (1 <= port <= 65535):
+        print(
+            f"Error: Invalid --port '{port}'. "
+            "Why: TCP ports must be between 1 and 65535. Fix: pass a valid port.",
+            file=sys.stderr,
+        )
+        return 2
     alias = args.alias or cfg.alias
 
     if args.status:
@@ -366,11 +399,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.stop:
-        stopped = stop_server(host=host, port=port, stop_all_llama_servers=True)
+        stopped = stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
         if stopped:
             print(f"Stopped llama-server (PID {', '.join(str(p) for p in stopped)}).")
-        else:
+        elif args.stop_all:
             print("Stopped any running llama-server processes.")
+        else:
+            print("No tracked llama-server running (use --stop --stop-all to stop unmanaged instances).")
         return 0
 
     if args.settings:
@@ -454,11 +489,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     print(f"\nStopped: no llama-server responding on http://{host}:{port}")
                 continue
             if action == "stop":
-                stopped = stop_server(host=host, port=port, stop_all_llama_servers=True)
+                stopped = stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
                 if stopped:
                     print(f"\nStopped llama-server (PID {', '.join(str(p) for p in stopped)}).")
                 else:
-                    print("\nStopped any running llama-server processes.")
+                    print("\nNo tracked llama-server running.")
                 continue
             if action == "settings":
                 cfg = run_settings_menu(
@@ -566,7 +601,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print("\nNo .gguf files found in:", ", ".join(str(d) for d in dirs) or "(none)")
                 cfg = _prompt_models_dirs(cfg, args.config)
                 dirs = [Path(d) for d in cfg.models_dirs]
-                models = discover_gguf_models(dirs)
+                models = enrich_models_with_hf(discover_gguf_models(dirs), enabled=hf_enabled)
                 rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
                 if not rows:
                     print("Still no .gguf files found. Exiting.")
@@ -679,8 +714,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
-    # Only stop an existing server AFTER the user has confirmed their new choice.
-    stop_server(host=host, port=port, stop_all_llama_servers=True)
+    # Only stop an existing tracked server AFTER the user has confirmed their new choice.
+    stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"Warning: Binding llama-server to non-loopback host '{host}' without authentication.",
+            file=sys.stderr,
+        )
 
     print(
         f"\nStarting '{selected_meta.display_name}' "
@@ -697,6 +738,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             port=port,
             alias=alias,
             wait_ready_seconds=0.0 if args.no_wait else 45.0,
+            flash_attn=args.flash_attn,
+            extra_args=tuple(args.server_args or ()),
         )
     except (FileNotFoundError, RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -713,8 +756,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     try:
         save_config(updated_cfg, path=args.config)
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"Warning: could not save preferences: {exc}", file=sys.stderr)
 
     sync_note = ""
     if cfg.sync_opencode and not args.no_sync:
@@ -730,8 +773,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if sync_note:
         print(sync_note)
 
-    if args.open_ui and handle.ready:
-        webbrowser.open_new_tab(f"http://{handle.host}:{handle.port}")
+    if args.open_ui:
+        if handle.ready:
+            webbrowser.open_new_tab(f"http://{handle.host}:{handle.port}")
+        else:
+            print("  Web UI not opened automatically because server is still loading (--no-wait).")
 
     return 0
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -80,13 +82,13 @@ def _load_state(state_path: Path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _is_pid_running(pid: int) -> bool:
-    if pid <= 0:
+def _is_pid_running(pid: int, *, require_llama_server: bool = False) -> bool:
+    if isinstance(pid, bool) or pid <= 0:
         return False
     if platform.system().lower() == "windows":
         try:
             proc = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                ["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -94,14 +96,27 @@ def _is_pid_running(pid: int) -> bool:
                 timeout=3.0,
                 check=False,
             )
-            return str(pid) in (proc.stdout or "")
+            for row in csv.reader(io.StringIO(proc.stdout or "")):
+                if len(row) >= 2 and row[1].strip() == str(pid):
+                    if not require_llama_server:
+                        return True
+                    return "llama-server" in row[0].strip().lower()
+            return False
         except (OSError, subprocess.TimeoutExpired):
             return False
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    if require_llama_server:
+        cmdline_path = Path(f"/proc/{pid}/cmdline")
+        if cmdline_path.is_file():
+            try:
+                cmd = cmdline_path.read_bytes().decode("utf-8", errors="replace").lower()
+                return "llama-server" in cmd
+            except OSError:
+                return False
+    return True
 
 
 def _terminate_pid(pid: int) -> None:
@@ -137,11 +152,22 @@ def stop_server(
     target_state = state_path or default_state_path()
     stopped: list[int] = []
     state = _load_state(target_state)
-    if state and isinstance(state.get("pid"), int):
-        pid = state["pid"]
-        if _is_pid_running(pid):
-            _terminate_pid(pid)
-            stopped.append(pid)
+    ports_to_wait: set[tuple[str, int]] = {(host, port)}
+    if state:
+        st_host = state.get("host")
+        st_port = state.get("port")
+        if (
+            isinstance(st_host, str)
+            and isinstance(st_port, int)
+            and not isinstance(st_port, bool)
+            and 1 <= st_port <= 65535
+        ):
+            ports_to_wait.add((st_host, st_port))
+        pid = state.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool):
+            if _is_pid_running(pid, require_llama_server=True):
+                _terminate_pid(pid)
+                stopped.append(pid)
 
     if stop_all_llama_servers:
         if platform.system().lower() == "windows":
@@ -160,7 +186,7 @@ def stop_server(
         else:
             try:
                 subprocess.run(
-                    ["pkill", "-f", "llama-server"],
+                    ["pkill", "-x", "llama-server"],
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -171,9 +197,9 @@ def stop_server(
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
-    # Wait briefly for port to clear
+    # Wait briefly for port(s) to clear
     deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and is_port_in_use(host, port):
+    while time.monotonic() < deadline and any(is_port_in_use(h, p) for h, p in ports_to_wait):
         time.sleep(0.2)
 
     try:
@@ -191,13 +217,19 @@ def get_server_status(
     """Return a status dictionary for the currently running llama-server."""
     target_state = state_path or default_state_path()
     state = _load_state(target_state)
-    eff_host = str(state["host"]) if state and isinstance(state.get("host"), str) else host
-    eff_port = int(state["port"]) if state and isinstance(state.get("port"), int) else port
+    eff_host = str(state["host"]) if state and isinstance(state.get("host"), str) and state["host"].strip() else host
+    raw_port = state.get("port") if state else None
+    eff_port = (
+        raw_port
+        if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535
+        else port
+    )
     ready, health_text = check_health(eff_host, eff_port)
-    pid = state.get("pid") if state and isinstance(state.get("pid"), int) else None
-    alive = _is_pid_running(pid) if pid is not None else is_port_in_use(eff_host, eff_port)
+    raw_pid = state.get("pid") if state else None
+    pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
+    alive = _is_pid_running(pid, require_llama_server=True) if pid is not None else False
     return {
-        "running": alive or ready,
+        "running": alive or ready or health_text == "loading",
         "ready": ready,
         "health": health_text,
         "pid": pid,
@@ -212,14 +244,18 @@ def get_server_status(
     }
 
 
-def _tail_log(log_path: Path, max_lines: int = 12) -> str:
+def _tail_log(log_path: Path, max_lines: int = 12, max_bytes: int = 8192) -> str:
     if not log_path.is_file():
         return ""
     try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        size = log_path.stat().st_size
+        with log_path.open("rb") as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+            chunk = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-    return "\n".join(lines[-max_lines:])
+    return "\n".join(chunk.splitlines()[-max_lines:])
 
 
 def start_server(
@@ -235,6 +271,8 @@ def start_server(
     log_path: Optional[Path] = None,
     state_path: Optional[Path] = None,
     wait_ready_seconds: float = 45.0,
+    flash_attn: bool = False,
+    extra_args: tuple[str, ...] = (),
 ) -> ServerHandle:
     """Launch llama-server detached and wait for /health readiness."""
     if not llama_server_path.is_file():
@@ -273,6 +311,10 @@ def start_server(
         "--port",
         str(port),
     ]
+    if flash_attn:
+        argv.extend(["--flash-attn", "on"])
+    if extra_args:
+        argv.extend(extra_args)
 
     popen_kwargs: dict[str, Any] = {
         "cwd": str(llama_server_path.parent),
@@ -304,7 +346,11 @@ def start_server(
         "alias": alias,
         "log_path": str(eff_log),
     }
-    write_json_atomic(eff_state, state_payload)
+    try:
+        write_json_atomic(eff_state, state_payload)
+    except OSError:
+        _terminate_pid(proc.pid)
+        raise
 
     ready = False
     if wait_ready_seconds > 0:
@@ -312,6 +358,10 @@ def start_server(
         while time.monotonic() < deadline:
             exit_code = proc.poll()
             if exit_code is not None:
+                try:
+                    eff_state.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 tail = _tail_log(eff_log)
                 raise RuntimeError(
                     f"llama-server exited early with code {exit_code}. "
@@ -319,10 +369,23 @@ def start_server(
                     f"Fix: inspect log at {eff_log}.\n{tail}"
                 )
             ok, _status = check_health(host, port, timeout=1.0)
-            if ok:
+            if ok and proc.poll() is None:
                 ready = True
                 break
             time.sleep(0.35)
+        if not ready:
+            final_exit = proc.poll()
+            if final_exit is not None:
+                try:
+                    eff_state.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                tail = _tail_log(eff_log)
+                raise RuntimeError(
+                    f"llama-server exited early with code {final_exit}. "
+                    f"Why: model load or backend initialization failed. "
+                    f"Fix: inspect log at {eff_log}.\n{tail}"
+                )
 
     return ServerHandle(
         pid=proc.pid,

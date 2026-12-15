@@ -51,10 +51,13 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(fit_ok.recommended_gpu_layers, 29)
         self.assertIsNotNone(fit_ok.max_fit_context)
 
-        # Needs VRAM freed
+        # Needs VRAM freed (max_fit_context must use total_vram_gb, not constrained free_vram_gb)
         hw_busy = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=12.0, free_vram_gb=4.0)
         fit_busy = estimate_fit(meta, hw_busy, context_length=16384)
         self.assertEqual(fit_busy.status, "needs_vram_freed")
+        self.assertIsNotNone(fit_busy.max_fit_context)
+        assert fit_busy.max_fit_context is not None
+        self.assertGreaterEqual(fit_busy.max_fit_context, 16384)
 
         # Partial GPU offload
         hw_small_gpu = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=4.0, free_vram_gb=3.5)

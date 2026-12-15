@@ -50,7 +50,7 @@ def run_first_run_setup(
         try:
             ans = input(f"  Models folder{hint}: ").strip()
         except EOFError:
-            break
+            return cfg
 
         if not ans:
             if cfg.models_dirs:

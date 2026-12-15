@@ -140,6 +140,25 @@ def _detect_vram_nvidia_smi() -> Optional[tuple[str, float, float]]:
     return best
 
 
+def _detect_vram_rocm_smi() -> Optional[tuple[str, float, float]]:
+    """Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi."""
+    out = _run_capture(["rocm-smi", "--showmeminfo", "vram", "--csv"], timeout=4.0)
+    if not out:
+        return None
+    best: Optional[tuple[str, float, float]] = None
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+            total_b = int(parts[1])
+            used_b = int(parts[2])
+            if total_b > 0:
+                total_gb = round(total_b / (1024.0 ** 3), 2)
+                free_gb = round(max(0, total_b - used_b) / (1024.0 ** 3), 2)
+                if best is None or total_gb > best[1]:
+                    best = ("AMD ROCm GPU", total_gb, free_gb)
+    return best
+
+
 def _detect_vram_windows_perf(total_vram_gb: float) -> Optional[float]:
     """Query live dedicated GPU usage via Windows performance counters."""
     ps_cmd = (
@@ -206,6 +225,11 @@ def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
         if nv:
             gpu_name, total_vram, free_vram = nv
             source = "nvidia-smi"
+    if total_vram <= 0.0:
+        rocm = _detect_vram_rocm_smi()
+        if rocm:
+            gpu_name, total_vram, free_vram = rocm
+            source = "rocm-smi"
 
     return HardwareInfo(
         total_ram_gb=total_ram,

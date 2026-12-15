@@ -16,6 +16,8 @@ from gguf_run.config import default_config_dir, write_json_atomic
 from gguf_run.gguf_meta import GgufMetadata, classify_model_type
 
 HF_API_BASE = "https://huggingface.co/api/models"
+HF_ALLOWED_HOST = "huggingface.co"
+MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
 DEFAULT_TIMEOUT_SECONDS = 2.5
 MAX_UNCACHED_LOOKUPS_PER_RUN = 12
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
@@ -62,17 +64,46 @@ def _clean_search_query(meta: GgufMetadata) -> Optional[str]:
     return cleaned if len(cleaned) >= 4 else None
 
 
+class _SameHostHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow redirects only within https://huggingface.co/."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() != HF_ALLOWED_HOST:
+            raise urllib.error.URLError(f"Blocked redirect outside {HF_ALLOWED_HOST}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> Any:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() != HF_ALLOWED_HOST:
+        raise ValueError(f"Refused non-HuggingFace URL: {url}")
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "gguf-run/0.1 (local-gguf-launcher)"},
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_SameHostHttpsRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
         if resp.status != 200:
             return None
-        raw = resp.read().decode("utf-8", errors="replace")
-        return json.loads(raw)
+        raw_bytes = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+        if len(raw_bytes) > MAX_HTTP_RESPONSE_BYTES:
+            return None
+        return json.loads(raw_bytes.decode("utf-8", errors="replace"))
+
+
+def _is_relevant_search_hit(query: str, record: dict[str, Any]) -> bool:
+    """Require meaningful token overlap between query and repo_id to prevent cache poisoning."""
+    repo_id = str(record.get("id") or record.get("modelId") or "").lower()
+    if not repo_id:
+        return False
+    query_tokens = [t for t in re.split(r"[^a-z0-9]+", query.lower()) if len(t) >= 3]
+    if not query_tokens:
+        return False
+    repo_tokens = set(re.split(r"[^a-z0-9]+", repo_id))
+    overlap = sum(1 for tok in query_tokens if tok in repo_tokens or tok in repo_id)
+    return overlap >= min(2, len(query_tokens))
 
 
 def _info_from_hf_record(record: dict[str, Any], meta: GgufMetadata) -> Optional[HfModelInfo]:
@@ -103,25 +134,28 @@ def fetch_hf_model_info(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Optional[HfModelInfo]:
-    """Query Hugging Face Hub API for a GGUF model (direct repo_id or search fallback)."""
-    try:
-        if meta.hf_repo:
+    """Query Hugging Face Hub API for a GGUF model (direct repo_id with search fallback)."""
+    if meta.hf_repo:
+        try:
             url = f"{HF_API_BASE}/{urllib.parse.quote(meta.hf_repo, safe='/')}"
             record = _http_get_json(url, timeout=timeout)
             if isinstance(record, dict):
                 info = _info_from_hf_record(record, meta)
                 if info is not None:
                     return info
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+            pass
 
-        query = _clean_search_query(meta)
-        if not query:
-            return None
-        params = urllib.parse.urlencode({"search": query, "limit": "3"})
+    query = _clean_search_query(meta)
+    if not query:
+        return None
+    try:
+        params = urllib.parse.urlencode({"search": query, "limit": "5"})
         results = _http_get_json(f"{HF_API_BASE}?{params}", timeout=timeout)
         if not isinstance(results, list) or not results:
             return None
         for item in results:
-            if isinstance(item, dict):
+            if isinstance(item, dict) and _is_relevant_search_hit(query, item):
                 info = _info_from_hf_record(item, meta)
                 if info is not None:
                     return info

@@ -24,20 +24,22 @@ class TestDiscoveryConfigSync(unittest.TestCase):
             ("general.name", 8, _pack_gguf_str("Demo Model")),
         ])
         good = self.tmp_dir / "demo-Q4_K_M.gguf"
-        shard1 = self.tmp_dir / "big-00001-of-00003.gguf"
-        shard2 = self.tmp_dir / "big-00002-of-00003.gguf"
+        shard1 = self.tmp_dir / "big-00001-of-00002.gguf"
+        shard2 = self.tmp_dir / "big-00002-of-00002.gguf"
+        incomplete_shard = self.tmp_dir / "broken-00001-of-00003.gguf"
         mmproj = self.tmp_dir / "mmproj-model-f16.gguf"
-        for f in (good, shard1, shard2, mmproj):
+        for f in (good, shard1, shard2, incomplete_shard, mmproj):
             f.write_bytes(payload)
 
         self.assertTrue(is_runnable_gguf(good))
         self.assertTrue(is_runnable_gguf(shard1))
         self.assertFalse(is_runnable_gguf(shard2))
+        self.assertFalse(is_runnable_gguf(incomplete_shard))
         self.assertFalse(is_runnable_gguf(mmproj))
 
         discovered = discover_gguf_models([self.tmp_dir])
         names = {m.path.name for m in discovered}
-        self.assertEqual(names, {"demo-Q4_K_M.gguf", "big-00001-of-00003.gguf"})
+        self.assertEqual(names, {"demo-Q4_K_M.gguf", "big-00001-of-00002.gguf"})
 
     def test_discovery_walks_nested_subfolders_case_insensitively(self) -> None:
         payload = build_synthetic_gguf([

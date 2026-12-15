@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from typing import Any, Optional
 
 
@@ -27,7 +28,7 @@ def default_config_path() -> Path:
 
 
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically write JSON as UTF-8 (no BOM) with fsync and replace."""
+    """Atomically write JSON as UTF-8 (no BOM) with fsync and bounded replace retries."""
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp_", dir=str(path.parent))
@@ -37,7 +38,18 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
+        last_err: Optional[OSError] = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                last_err = None
+                break
+            except OSError as exc:
+                last_err = exc
+                if attempt < 4:
+                    time.sleep(0.05 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     except OSError:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -75,10 +87,11 @@ class AppConfig:
                 if isinstance(item, str) and item.strip():
                     dirs.append(item.strip())
 
-        def _int_or(key: str, default: int, minimum: int) -> int:
+        def _int_or(key: str, default: int, minimum: int, maximum: Optional[int] = None) -> int:
             val = raw.get(key)
             if isinstance(val, int) and not isinstance(val, bool) and val >= minimum:
-                return val
+                if maximum is None or val <= maximum:
+                    return val
             return default
 
         llama_path = raw.get("llama_server_path")
@@ -93,7 +106,7 @@ class AppConfig:
             models_dirs=tuple(dirs),
             llama_server_path=llama_path if isinstance(llama_path, str) and llama_path.strip() else None,
             default_ctx=_int_or("default_ctx", 16384, 512),
-            default_port=_int_or("default_port", 8080, 1),
+            default_port=_int_or("default_port", 8080, 1, 65535),
             default_host=host if isinstance(host, str) and host.strip() else "127.0.0.1",
             alias=alias if isinstance(alias, str) and alias.strip() else "local-model",
             last_model=last_model if isinstance(last_model, str) and last_model.strip() else None,

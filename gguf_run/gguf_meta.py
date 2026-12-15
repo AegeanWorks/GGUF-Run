@@ -75,6 +75,9 @@ _FILE_TYPE_NAMES: dict[int, str] = {
     30: "IQ4_XS",
     31: "IQ1_M",
     32: "BF16",
+    33: "Q4_0_4_4",
+    34: "Q4_0_4_8",
+    35: "Q4_0_8_8",
     36: "TQ1_0",
     37: "TQ2_0",
 }
@@ -161,7 +164,10 @@ def classify_model_type(
         return "embed"
     if re.search(r"(^|[-_\s.])(vl|vlm|vision|llava|pixtral|multimodal)($|[-_\s.0-9])", blob):
         return "vision"
-    if any(tok in blob for tok in ("coder", "codellama", "starcoder", "deepseek-coder", "code", "coding")):
+    if re.search(
+        r"(^|[-_\s.])(code|coding|coder|codellama|starcoder|deepseek-coder)($|[-_\s.0-9])",
+        blob,
+    ):
         return "code"
     if re.search(r"(^|[-_\s.])(r1|qwq|reason|reasoning|think|thinking)($|[-_\s.])", blob):
         return "reason"
@@ -239,7 +245,9 @@ def _read_string(stream: BinaryIO, *, keep: bool) -> Optional[str]:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_value(stream: BinaryIO, value_type: int) -> None:
+def _skip_value(stream: BinaryIO, value_type: int, _depth: int = 0) -> None:
+    if _depth > 8:
+        raise ValueError("GGUF nested array depth exceeded")
     if value_type in _SCALAR_STRUCTS:
         _, size = _SCALAR_STRUCTS[value_type]
         stream.seek(size, 1)
@@ -251,6 +259,8 @@ def _skip_value(stream: BinaryIO, value_type: int) -> None:
         elem_type = _read_u32(stream)
         count = _read_u64(stream)
         if elem_type in _SCALAR_STRUCTS:
+            if count > MAX_ARRAY_SKIP_STRING_COUNT * 8:
+                raise ValueError(f"GGUF scalar array too large: {count}")
             _, size = _SCALAR_STRUCTS[elem_type]
             stream.seek(size * count, 1)
             return
@@ -263,8 +273,10 @@ def _skip_value(stream: BinaryIO, value_type: int) -> None:
                 _read_string(stream, keep=False)
             return
         if elem_type == _TYPE_ARRAY:
+            if count > 1024:
+                raise ValueError(f"GGUF nested array too large: {count}")
             for _ in range(count):
-                _skip_value(stream, _TYPE_ARRAY)
+                _skip_value(stream, _TYPE_ARRAY, _depth=_depth + 1)
             return
         raise ValueError(f"Unsupported GGUF array element type: {elem_type}")
     raise ValueError(f"Unsupported GGUF value type: {value_type}")
@@ -337,13 +349,13 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
             for _ in range(limit):
                 key = _read_string(stream, keep=True)
                 value_type = _read_u32(stream)
-                if key is not None and _is_wanted_key(key):
-                    kv[key] = _read_value(stream, value_type)
-                else:
-                    try:
+                try:
+                    if key is not None and _is_wanted_key(key):
+                        kv[key] = _read_value(stream, value_type)
+                    else:
                         _skip_value(stream, value_type)
-                    except _StopHeaderScan:
-                        break
+                except _StopHeaderScan:
+                    break
     except (OSError, EOFError, ValueError, struct.error):
         return fallback
 

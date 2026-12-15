@@ -61,6 +61,12 @@ def sync_opencode_config(
         return False, f"no model alias '{alias}' found in opencode.json (skipped)"
 
     try:
+        bak_path = target.with_suffix(target.suffix + ".bak")
+        shutil.copy2(target, bak_path)
+    except OSError:
+        pass
+
+    try:
         write_json_atomic(target, cfg)
     except OSError as exc:
         return False, f"failed to write opencode.json: {exc}"

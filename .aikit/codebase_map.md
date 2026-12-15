@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `20`
-- **Total Classes**: `13`
-- **Total Top-Level Functions**: `77`
-- **Total Class Methods**: `31`
-- **Total Source Lines**: `3490`
+- **Total Python Modules**: `21`
+- **Total Classes**: `15`
+- **Total Top-Level Functions**: `80`
+- **Total Class Methods**: `40`
+- **Total Source Lines**: `3889`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`20` module(s))
+- **Indexed**: python (`21` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `740` lines
+**Size**: `786` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -63,13 +63,14 @@
 - `def build_parser()`
 - `def _parse_gpu_layers_arg(raw, recommended)`
 - `def main(argv)`
+- `def _main_impl(argv)`
 
 ---
 
 ### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
 > *Optional auto-detected client config sync (OpenCode / T3 Code).*
 
-**Size**: `87` lines
+**Size**: `93` lines
 
 **Functions:**
 - `def default_opencode_config_path()`
@@ -80,7 +81,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `124` lines
+**Size**: `137` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -90,7 +91,7 @@
 **Functions:**
 - `def default_config_dir()` - *Return the default user config directory for gguf-run.*
 - `def default_config_path()` - *Return the default config.json path.*
-- `def write_json_atomic(path, payload)` - *Atomically write JSON as UTF-8 (no BOM) with fsync and replace.*
+- `def write_json_atomic(path, payload)` - *Atomically write JSON as UTF-8 (no BOM) with fsync and bounded replace retries.*
 - `def load_config(path)` - *Load config from disk, returning defaults if missing or unreadable.*
 - `def save_config(cfg, path)` - *Save config atomically and return the written path.*
 
@@ -99,13 +100,13 @@
 ### [`gguf_run/discovery.py`](gguf_run/discovery.py)
 > *Auto-discovery for llama-server binaries and local GGUF model files.*
 
-**Size**: `178` lines
+**Size**: `188` lines
 
 **Functions:**
 - `def _binary_name()`
 - `def _backend_priority(path)` - *Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version.*
 - `def find_llama_server(configured_path)` - *Locate the best available llama-server executable on this machine.*
-- `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or shard >1).*
+- `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or incomplete/secondary shard).*
 - `def _iter_gguf_files(directory)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
 - `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and subfolders.*
 - `def suggest_model_dirs()` - *Return existing common directories on this machine that contain GGUF files.*
@@ -115,7 +116,7 @@
 ### [`gguf_run/fit.py`](gguf_run/fit.py)
 > *VRAM and RAM fit estimation for GGUF models using exact KV-cache math.*
 
-**Size**: `165` lines
+**Size**: `178` lines
 
 **Classes:**
 - `class FitEstimate` - *Memory footprint and hardware fit verdict for a GGUF model at a target context.*
@@ -130,7 +131,7 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `407` lines
+**Size**: `419` lines
 
 **Classes:**
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
@@ -146,7 +147,7 @@
 - `def _read_u64(stream)`
 - `def _read_u32(stream)`
 - `def _read_string(stream, *, keep)`
-- `def _skip_value(stream, value_type)`
+- `def _skip_value(stream, value_type, _depth)`
 - `def _read_value(stream, value_type)`
 - `def _is_wanted_key(key)`
 - `def _infer_quant_from_filename(path)`
@@ -158,7 +159,7 @@
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `218` lines
+**Size**: `242` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
@@ -170,6 +171,7 @@
 - `def _detect_ram_linux()`
 - `def _detect_ram_macos()`
 - `def _detect_vram_nvidia_smi()`
+- `def _detect_vram_rocm_smi()` - *Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi.*
 - `def _detect_vram_windows_perf(total_vram_gb)` - *Query live dedicated GPU usage via Windows performance counters.*
 - `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
 
@@ -178,18 +180,21 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `221` lines
+**Size**: `255` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
+- `class _SameHostHttpsRedirectHandler` - *Allow redirects only within https://huggingface.co/.*
+  - Method `.redirect_request(req, fp, code, msg, headers, newurl)`
 
 **Functions:**
 - `def default_hf_cache_path()`
 - `def _load_cache(cache_path)`
 - `def _clean_search_query(meta)` - *Build a concise HF search query from a model name, skipping random hashes.*
 - `def _http_get_json(url, timeout)`
+- `def _is_relevant_search_hit(query, record)` - *Require meaningful token overlap between query and repo_id to prevent cache poisoning.*
 - `def _info_from_hf_record(record, meta)`
-- `def fetch_hf_model_info(meta, *, timeout)` - *Query Hugging Face Hub API for a GGUF model (direct repo_id or search fallback).*
+- `def fetch_hf_model_info(meta, *, timeout)` - *Query Hugging Face Hub API for a GGUF model (direct repo_id with search fallback).*
 - `def _cache_key(meta)`
 - `def enrich_models_with_hf(models, *, enabled, cache_path, timeout, max_lookups)` - *Enrich discovered GGUF models with cached Hugging Face Hub metadata.*
 
@@ -198,7 +203,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `338` lines
+**Size**: `401` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -209,12 +214,12 @@
 - `def is_port_in_use(host, port)` - *Return True if a TCP listener is accepting connections on host:port.*
 - `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
 - `def _load_state(state_path)`
-- `def _is_pid_running(pid)`
+- `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid)`
 - `def stop_server(host, port, state_path, stop_all_llama_servers)` - *Stop the tracked llama-server (and optionally any stray llama-server processes).*
 - `def get_server_status(host, port, state_path)` - *Return a status dictionary for the currently running llama-server.*
-- `def _tail_log(log_path, max_lines)`
-- `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds)` - *Launch llama-server detached and wait for /health readiness.*
+- `def _tail_log(log_path, max_lines, max_bytes)`
+- `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds, flash_attn, extra_args)` - *Launch llama-server detached and wait for /health readiness.*
 
 ---
 
@@ -258,7 +263,7 @@
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `104` lines
+**Size**: `106` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -273,7 +278,7 @@
 ### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
 > *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
 
-**Size**: `93` lines
+**Size**: `96` lines
 
 **Classes:**
 - `class TestFitAndHardware`
@@ -304,7 +309,7 @@
 ### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
 > *Unit tests for model type classification and cached Hugging Face lookup.*
 
-**Size**: `73` lines
+**Size**: `76` lines
 
 **Classes:**
 - `class TestHfLookupAndModelTypes`
@@ -315,16 +320,34 @@
 
 ---
 
+### [`tests/test_server.py`](tests/test_server.py)
+> *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
+
+**Size**: `155` lines
+
+**Classes:**
+- `class TestServerLifecycle`
+  - Method `.setUp()`
+  - Method `.test_is_pid_running_windows_exact_csv_match()`
+  - Method `.test_check_health_variants()`
+  - Method `.test_start_server_validates_inputs_and_passes_extra_args()`
+  - Method `.test_start_server_early_exit_cleans_state_and_raises_with_tail()`
+  - Method `.test_get_server_status_rejects_bool_port_and_tail_log_seeks()`
+  - Method `.test_stop_server_only_kills_verified_tracked_pid_by_default()`
+
+---
+
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `114` lines
+**Size**: `129` lines
 
 **Classes:**
 - `class TestSettingsMenu`
   - Method `.setUp()`
   - Method `.test_settings_menu_updates_and_persists_all_options()`
   - Method `.test_first_run_setup_wizard_completes_and_saves()`
+  - Method `.test_first_run_setup_eof_does_not_mark_complete()`
   - Method `.test_main_menu_action_mapping()`
 
 ---

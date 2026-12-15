@@ -71,9 +71,10 @@ def _max_context_for_budget(
     raw_tokens = int((available_for_kv / kv_per_1k) * 1024)
     if meta.context_length:
         raw_tokens = min(raw_tokens, meta.context_length)
-    # Snap down to a clean context multiple of 1024
-    snapped = (raw_tokens // 1024) * 1024
-    return snapped if snapped >= 1024 else None
+    # Snap down to a clean multiple of 512 (or 1024 for >=2048)
+    step = 1024 if raw_tokens >= 2048 else 512
+    snapped = (raw_tokens // step) * step
+    return snapped if snapped >= 512 else None
 
 
 def estimate_fit(
@@ -89,13 +90,10 @@ def estimate_fit(
     overhead_gb = BASE_RUNTIME_OVERHEAD_GB
     total_gb = round(weights_gb + kv_gb + overhead_gb, 2)
 
-    n_layers = meta.block_count or 99
     full_offload = 99 if meta.block_count is None else meta.block_count + 1
 
-    budget_for_ctx = hw.free_vram_gb if hw.free_vram_gb > 0 else hw.free_ram_gb
-    max_ctx = _max_context_for_budget(meta, budget_for_ctx, kv_bytes_per_elem=kv_bytes_per_elem)
-
     if hw.free_vram_gb >= total_gb and hw.total_vram_gb > 0:
+        max_ctx = _max_context_for_budget(meta, hw.free_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -109,6 +107,7 @@ def estimate_fit(
         )
 
     if hw.total_vram_gb >= total_gb and hw.total_vram_gb > 0:
+        max_ctx = _max_context_for_budget(meta, hw.total_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -124,9 +123,22 @@ def estimate_fit(
     # Partial GPU offload + RAM spill (non-unified GPU with meaningful free VRAM)
     combined_free = hw.free_vram_gb + hw.free_ram_gb
     if not hw.unified_memory and hw.free_vram_gb >= 1.5 and combined_free >= total_gb and weights_gb > 0:
+        max_ctx = _max_context_for_budget(meta, combined_free, kv_bytes_per_elem=kv_bytes_per_elem)
+        if meta.block_count is None:
+            return FitEstimate(
+                weights_gb=weights_gb,
+                kv_cache_gb=kv_gb,
+                overhead_gb=overhead_gb,
+                total_gb=total_gb,
+                status="partial_offload",
+                status_label="partial GPU (auto)",
+                recommended_gpu_layers=0,
+                max_fit_context=max_ctx,
+                exact_kv=exact_kv,
+            )
         vram_for_weights = max(0.0, hw.free_vram_gb - kv_gb - overhead_gb)
-        fraction = min(0.95, max(0.1, vram_for_weights / weights_gb))
-        rec_layers = max(1, int(n_layers * fraction))
+        fraction = min(0.95, max(0.05, vram_for_weights / weights_gb))
+        rec_layers = max(1, int(meta.block_count * fraction))
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -140,6 +152,7 @@ def estimate_fit(
         )
 
     if hw.free_ram_gb >= total_gb:
+        max_ctx = _max_context_for_budget(meta, hw.free_ram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -160,6 +173,6 @@ def estimate_fit(
         status="may_not_fit",
         status_label="may not fit",
         recommended_gpu_layers=0,
-        max_fit_context=max_ctx,
+        max_fit_context=None,
         exact_kv=exact_kv,
     )

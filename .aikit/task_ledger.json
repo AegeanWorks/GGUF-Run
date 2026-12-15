@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797363347.92746,
-    "completed_head": "3426dfa060cde93e903ea2c352a7642738a1f816",
-    "completed_tree": "2a18adc06835fd75784f09b23993dca7accde7b8",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797370546.4049,
+    "lease_until": 1797372033.75305,
     "owner": "antigravity:1ca9357d",
     "started_by": "antigravity:1ca9357d",
-    "status": "completed",
-    "task_id": "T5",
-    "updated_at": 1797363346.4049,
+    "status": "in_progress",
+    "task_id": "T6",
+    "updated_at": 1797364833.75305,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -324,6 +321,48 @@
       "task_id": "T5",
       "timestamp": 1797363347.92746,
       "timestamp_str": "2026-12-15 22:35:47"
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "description": "[1/3] Apply P0/P1/P2 hardening and fixes from 8-subagent audit across gguf_meta, fit, hardware, discovery, hf_lookup, server, config, cli, settings_menu, launchers, and add server.py + edge-case tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Eliminates PID-reuse and pkill-f hazards, prevents HF cache poisoning and unbounded HTTP reads, fixes code-classifier false positives and multipart shard validation, adds --flash-attn/--server-arg/--stop-all, hardens launchers, and brings server.py under full unit test coverage",
+        "mitigation": "Preserve explicit --stop-all flag; keep backward-compatible config defaults; add comprehensive mocked unit tests for every fixed path and pass all 6/6 AIKit gates",
+        "risks": "Contract: stop_server default changes from global kill to tracked-PID kill (--stop-all for global); Dependency: none; Concurrency: os.replace retries; State: hf_lookup response/cache validation",
+        "why": "8 independent free subagents audited every module of gguf-run and surfaced concrete process-safety, parser, fit-math, HF-security, UX, and test-coverage gaps"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "5c905e9818c7e290f1ff9899a9d5cd4f08dcf33110707ed5d0511d737429a327",
+      "status": "in_progress",
+      "task_id": "T6",
+      "timestamp": 1797364674.66856,
+      "timestamp_str": "2026-12-15 22:57:54",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "antigravity:1ca9357d",
+      "checklists": "passed",
+      "description": "[3/3] 6/6 AIKit gates passed (27 tests); applied P0/P1/P2 fixes from all 8 free subagent audits across parser, fit, hardware, discovery, HF lookup, server lifecycle, CLI/launchers, and tests",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T6",
+      "timestamp": 1797364833.75305,
+      "timestamp_str": "2026-12-15 23:00:33",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1
