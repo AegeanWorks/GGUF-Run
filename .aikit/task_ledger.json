@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797411112.72126,
-    "completed_head": "a34288c87e831f1039188bf8653abb5d3435940f",
-    "completed_tree": "2eadd18d72db028715487afa546bdca0eeaa62da",
+    "completed_at": 1797411611.55539,
+    "completed_head": "234c976c56a84f6c570f922a78adcfa9528b2685",
+    "completed_tree": "01100fc8e09a03a8a874c76fa6d9ca6f3c75cf16",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797418279.41568,
+    "lease_until": 1797418808.23134,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T13",
-    "updated_at": 1797411079.41568,
+    "task_id": "T14",
+    "updated_at": 1797411608.23134,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "checklists": "passed",
-      "description": "[3/3] 6/6 AIKit gates passed (28 tests in 0.7s); added in-place ASCII art TUI and 1-click OpenCode/T3 local provider integration",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T7",
-      "timestamp": 1797365228.15998,
-      "timestamp_str": "2026-12-15 23:07:08",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T7' completed successfully.",
-      "head": "d5f4482a1b7961357f10bf1923c6495809aaed0b",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T7",
-      "timestamp": 1797365253.63783,
-      "timestamp_str": "2026-12-15 23:07:33"
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "description": "[1/2] Cache HF lookup misses to eliminate repeat latency, add immediate scanning feedback after pressing [1], bound parallel HF lookup to <=1.5s, and align System & Main Menu box widths",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Instant feedback on pressing [1], <=1.5s first-time HF lookup, 0ms on subsequent runs via miss caching, and symmetric box layout",
-        "mitigation": "Keep cache clearable via Settings [8], handle both old and new cache formats, add unit test for miss caching, and pass all 6/6 AIKit gates",
-        "risks": "Contract: hf_cache.json adds not_found sentinel; Dependency: none; Concurrency: thread pool of 6; State: clearable via Settings [8]",
-        "why": "User pressed [1] Launch and saw a silent multi-second stall because uncached custom GGUF models were re-queried against Hugging Face on every run with no progress output"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "cd36d626bee1751c05cc31a25f4a2fe09093eb5462fecb274520acdf9e9c5d13",
-      "status": "in_progress",
-      "task_id": "T8",
-      "timestamp": 1797365331.95782,
-      "timestamp_str": "2026-12-15 23:08:51",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "antigravity:1ca9357d",
       "checklists": "passed",
@@ -412,6 +353,65 @@
       "task_id": "T13",
       "timestamp": 1797411112.72126,
       "timestamp_str": "2026-12-16 11:51:52"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Apply server/security and OpenCode-bridge audit fixes: macOS PID verification, SIGTERM escalation and safe state retention, per-user log path, IPv6 safe probes/health URL, reserved extra-arg rejection, Unicode/empty config handling, schema-aware options key, CLI alias/host validation and sync warnings",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Prevents wrong-process kills on macOS, avoids orphaned servers and state loss, fixes log symlink risk, IPv6 support, safe extra args, robust OpenCode config parsing and sync",
+        "mitigation": "46 tests pass, 6/6 gates pass",
+        "risks": "contract: stop_server may retain state if server still alive; dependency: none; concurrency: none; state: server state/log path",
+        "why": "Work on findings from free-model server/security and OpenCode bridge audit subagents"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "7fe15adabb6c6fadb0672300b12ad84ac1c9d5978eba06dc9c21b8315b4dde35",
+      "status": "in_progress",
+      "task_id": "T14",
+      "timestamp": 1797411606.97204,
+      "timestamp_str": "2026-12-16 12:00:06",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (46 tests in 1.1s); applied server/security and OpenCode bridge audit fixes",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T14",
+      "timestamp": 1797411608.23134,
+      "timestamp_str": "2026-12-16 12:00:08",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T14' completed successfully.",
+      "head": "234c976c56a84f6c570f922a78adcfa9528b2685",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T14",
+      "timestamp": 1797411611.55539,
+      "timestamp_str": "2026-12-16 12:00:11"
     }
   ],
   "version": 1
