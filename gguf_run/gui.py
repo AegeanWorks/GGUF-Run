@@ -34,7 +34,7 @@ BG_SELECT = "#2e244d"
 BG_STRIPE = "#141827"
 FG_TEXT = "#f8fafc"
 FG_MUTED = "#b6c2d6"
-FG_DIM = "#8b96ab"
+FG_DIM = "#a3aec2"
 ACCENT = "#a466f5"
 ACCENT_HOVER = "#b682fa"
 ACCENT_ACTIVE = "#7c3aed"
@@ -334,6 +334,8 @@ def launch_gui(
         "sort_col": "model",
         "sort_rev": False,
         "busy": False,
+        "busy_kind": None,
+        "cancel_launch": False,
         "scan_gen": 0,
         "scan_inflight": False,
         "rescan_pending": False,
@@ -765,6 +767,8 @@ def launch_gui(
         highlightcolor=ACCENT,
     )
     gpu_entry.pack(side="left", ipady=4)
+    gpu_hint_label = tk.Label(options_row, text="", bg=BG_CARD, fg=RED, font=small_font)
+    gpu_hint_label.pack(side="left", padx=(6, 0))
 
     actions_row = tk.Frame(dock, bg=BG_CARD)
     actions_row.pack(fill="x", pady=(8, 0))
@@ -821,6 +825,14 @@ def launch_gui(
         ctx_var.set(preset)
         _commit_ctx()
 
+    def _commit_gpu_layers() -> bool:
+        valid, _override = parse_gpu_layers_text(gpu_var.get())
+        if not valid:
+            gpu_hint_label.configure(text="Auto or integer >= 0")
+            return False
+        gpu_hint_label.configure(text="")
+        return True
+
     def _update_header_badges() -> None:
         c: AppConfig = state["cfg"]
         hw: HardwareInfo = state["hw"]
@@ -862,8 +874,9 @@ def launch_gui(
         for widget in (launch_btn, settings_btn, refresh_btn, browse_btn):
             widget.configure(state=normal_or_disabled)
         oc_pill_btn.configure(state="disabled" if locked else "normal")
+        launch_active = busy and state.get("busy_kind") == "launch"
         if busy:
-            stop_btn.configure(state="disabled")
+            stop_btn.configure(state="normal" if (launch_active and not linking) else "disabled")
             webui_btn.configure(state="disabled")
             copy_api_btn.configure(state="disabled")
         else:
@@ -876,8 +889,9 @@ def launch_gui(
             _style_button(stop_btn, BG_INPUT, BG_INPUT, BG_INPUT, fg=FG_MUTED)
         log_btn.configure(state="normal")
 
-    def _set_busy(flag: bool) -> None:
+    def _set_busy(flag: bool, kind: Optional[str] = None) -> None:
         state["busy"] = flag
+        state["busy_kind"] = kind if flag else None
         if not state["closing"]:
             try:
                 root.configure(cursor="watch" if flag else "")
@@ -1234,12 +1248,17 @@ def launch_gui(
                 _set_status(f"Could not open log file: {exc}", "error")
 
         win.protocol("WM_DELETE_WINDOW", _on_log_close)
+        win.bind("<Escape>", lambda _e: _on_log_close())
         log_btns = tk.Frame(win, bg=BG_CARD, padx=12, pady=(0, 10))
         log_btns.pack(fill="x")
         _btn(log_btns, "Copy Log Path", _copy_log_path, kind="secondary").pack(side="left")
         _btn(log_btns, "Open Log File", _open_log_file, kind="secondary").pack(side="left", padx=(6, 0))
         _btn(log_btns, "Close", _on_log_close, kind="quiet").pack(side="right")
         _refresh_log()
+        try:
+            win.focus_set()
+        except tk.TclError:
+            pass
 
     def _browse_models_folder() -> None:
         if state["busy"] or state["closing"] or state["link_running"]:
@@ -1314,6 +1333,7 @@ def launch_gui(
                     _ui_call(_save_suggested)
                 else:
                     _ui_call(lambda: _prompt_first_run_folder(gen))
+                    return
             try:
                 local_models = discover_gguf_models(dirs)
             except Exception as exc:
@@ -1418,12 +1438,22 @@ def launch_gui(
         threading.Thread(target=_run_hw, daemon=True).start()
         _refresh_server_pill()
 
-    def _link_opencode(ctx_override: Optional[int] = None, parent: Any = None) -> None:
+    def _link_opencode(
+        ctx_override: Optional[int] = None,
+        parent: Any = None,
+        *,
+        host_override: Optional[str] = None,
+        port_override: Optional[int] = None,
+        alias_override: Optional[str] = None,
+    ) -> None:
         if state["link_running"] or state["busy"] or state["closing"]:
             return
         state["link_running"] = True
         c: AppConfig = state["cfg"]
         ctx = ctx_override if ctx_override is not None else _current_ctx()
+        host = host_override if host_override is not None else c.default_host
+        port = port_override if port_override is not None else c.default_port
+        alias = alias_override if alias_override is not None else c.alias
         _sync_action_states()
         _set_status("Linking OpenCode / T3 reusable provider...", "info")
         try:
@@ -1434,10 +1464,10 @@ def launch_gui(
         def _worker() -> None:
             try:
                 ok, msg = install_opencode_integration(
-                    host=c.default_host,
-                    port=c.default_port,
+                    host=host,
+                    port=port,
                     ctx=ctx,
-                    alias=c.alias,
+                    alias=alias,
                 )
             except Exception as exc:
                 ok, msg = False, str(exc)
@@ -1478,8 +1508,10 @@ def launch_gui(
         ctx_hint_label.configure(text="")
         valid_gpu, gpu_override = parse_gpu_layers_text(gpu_var.get())
         if not valid_gpu:
+            gpu_hint_label.configure(text="Auto or integer >= 0")
             _set_status("Invalid GPU layers. Use 'Auto' or a non-negative integer.", "error")
             return
+        gpu_hint_label.configure(text="")
         lp: Optional[Path] = state["llama_path"]
         if lp is None:
             _set_status("llama-server not found. Set the binary path in Settings.", "error")
@@ -1505,7 +1537,8 @@ def launch_gui(
         ngl = fit.recommended_gpu_layers if gpu_override is None else gpu_override
         use_fa = bool(flash_var.get())
         extra_args = tuple(c.extra_server_args)
-        _set_busy(True)
+        state["cancel_launch"] = False
+        _set_busy(True, "launch")
         launch_btn.configure(text="Starting...")
         fa_text = ", flash-attn" if use_fa else ""
         _set_status(f"Starting '{meta.display_name}' (ctx={ctx}, ngl={ngl}{fa_text})...", "info")
@@ -1526,6 +1559,33 @@ def launch_gui(
                     wait_ready_seconds=45.0,
                     extra_args=extra_args,
                 )
+                if state.get("cancel_launch"):
+                    cancel_err = ""
+                    try:
+                        stop_server(host=c.default_host, port=c.default_port, stop_all_llama_servers=False)
+                    except Exception as exc:
+                        cancel_err = str(exc)
+
+                    def _done_cancel() -> None:
+                        if state["closing"]:
+                            return
+                        _apply_server_status(
+                            {
+                                "running": False,
+                                "ready": False,
+                                "health": "unreachable",
+                                "host": c.default_host,
+                                "port": c.default_port,
+                            }
+                        )
+                        _set_busy(False)
+                        launch_btn.configure(text="Launch Model")
+                        msg = "Launch cancelled." if not cancel_err else f"Launch cancelled; stop warning: {cancel_err}"
+                        _set_status(msg, "warn")
+                        _refresh_server_pill()
+
+                    _ui_call(_done_cancel)
+                    return
                 sync_msg = ""
                 if c.sync_opencode:
                     try:
@@ -1613,10 +1673,15 @@ def launch_gui(
         threading.Thread(target=_worker, daemon=True).start()
 
     def _stop_running(stop_all: bool = False) -> None:
-        if state["busy"] or state["closing"]:
+        if state["closing"]:
+            return
+        if state["busy"]:
+            if state.get("busy_kind") == "launch" and not stop_all:
+                state["cancel_launch"] = True
+                _set_status("Cancelling launch; stopping llama-server...", "warn")
             return
         c: AppConfig = state["cfg"]
-        _set_busy(True)
+        _set_busy(True, "stop")
         _set_status(
             "Stopping all llama-server processes..." if stop_all else "Stopping tracked llama-server...",
             "info",
@@ -1664,6 +1729,7 @@ def launch_gui(
                         "No tracked llama-server was stopped, but a server is responding.\n"
                         "Stop ALL llama-server processes on this machine?",
                         parent=root,
+                        default=messagebox.NO,
                     ):
                         _stop_running(True)
 
@@ -1690,15 +1756,10 @@ def launch_gui(
         win.geometry(f"{int(640 * dpi)}x{int(560 * dpi)}")
         win.minsize(int(540 * dpi), int(480 * dpi))
         win.transient(root)
-        win.grab_set()
         state["settings_win"] = win
 
         def _close_settings() -> None:
             state["settings_win"] = None
-            try:
-                win.grab_release()
-            except tk.TclError:
-                pass
             try:
                 win.destroy()
             except tk.TclError:
@@ -1807,7 +1868,17 @@ def launch_gui(
             if parsed is None:
                 messagebox.showerror("Invalid Context", "Context must be >= 512 (e.g. 16384 or 32k).", parent=win)
                 return
-            _link_opencode(parsed, parent=win)
+            port_text = port_var.get().strip()
+            if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
+                messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
+                return
+            _link_opencode(
+                parsed,
+                parent=win,
+                host_override=host_var.get().strip() or "127.0.0.1",
+                port_override=int(port_text),
+                alias_override=alias_var.get().strip() or "local-model",
+            )
 
         def _save_and_close() -> None:
             parsed_ctx = parse_ctx_text(dctx_var.get())
@@ -1878,8 +1949,12 @@ def launch_gui(
 
     def _pick_dir_into(var: tk.StringVar, parent: tk.Toplevel) -> None:
         picked = filedialog.askdirectory(title="Select GGUF models folder", parent=parent)
-        if picked:
-            var.set(str(Path(picked).expanduser().resolve()))
+        if not picked:
+            return
+        resolved = str(Path(picked).expanduser().resolve())
+        existing = [part.strip().strip('"') for part in var.get().split(";") if part.strip().strip('"')]
+        merged = list(dict.fromkeys(existing + [resolved]))
+        var.set("; ".join(merged))
 
     def _pick_file_into(var: tk.StringVar, parent: tk.Toplevel) -> None:
         picked = filedialog.askopenfilename(title="Select llama-server executable", parent=parent)
@@ -1970,7 +2045,8 @@ def launch_gui(
 
     search_var.trace_add("write", lambda *_a: _debounce_search())
     ctx_entry.bind("<Return>", lambda _e: _commit_ctx())
-    gpu_entry.bind("<Return>", lambda _e: _launch_selected())
+    gpu_entry.bind("<Return>", lambda _e: _commit_gpu_layers())
+    gpu_entry.bind("<FocusOut>", lambda _e: _commit_gpu_layers())
     tree.bind("<<TreeviewSelect>>", _on_select)
     tree.bind("<Double-1>", lambda _e: _launch_selected())
     tree.bind("<Return>", lambda _e: _launch_selected())
