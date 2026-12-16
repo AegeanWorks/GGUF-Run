@@ -7,10 +7,10 @@
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `24`
-- **Total Classes**: `17`
+- **Total Classes**: `18`
 - **Total Top-Level Functions**: `130`
-- **Total Class Methods**: `63`
-- **Total Source Lines**: `7501`
+- **Total Class Methods**: `67`
+- **Total Source Lines**: `7560`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -174,9 +174,13 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2081` lines
+**Size**: `2120` lines
 
 **Classes:**
+- `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
+  - Method `.__init__()`
+  - Method `.post(fn)`
+  - Method `.drain(call)`
 - `class ModelRow`
 
 **Functions:**
@@ -387,10 +391,11 @@
 ### [`tests/test_gui_tui.py`](tests/test_gui_tui.py)
 > *Headless unit tests for GUI pure logic and TUI rendering/color helpers.*
 
-**Size**: `245` lines
+**Size**: `265` lines
 
 **Classes:**
 - `class TestGuiPureLogic`
+  - Method `.test_ui_queue_preserves_order_and_continues_after_error()`
   - Method `.test_ctx_parsing_resolve_and_format()`
   - Method `.test_build_model_rows_filter_sort_and_labels()`
   - Method `.test_parse_gpu_layers_and_extra_args()`

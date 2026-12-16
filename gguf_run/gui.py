@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import logging
 import os
 from pathlib import Path
 import platform
@@ -55,6 +56,26 @@ FIT_COLORS = {
     "may_not_fit": RED,
     "pending": FG_MUTED,
 }
+
+
+class UiQueue:
+    """Thread-safe callback queue drained on the Tk main thread."""
+
+    def __init__(self) -> None:
+        self._q: queue.Queue[Callable[[], Any]] = queue.Queue()
+
+    def post(self, fn: Callable[[], Any]) -> None:
+        self._q.put(fn)
+
+    def drain(self, call: Callable[[Callable[[], Any]], None]) -> int:
+        count = 0
+        while True:
+            try:
+                fn = self._q.get_nowait()
+            except queue.Empty:
+                return count
+            call(fn)
+            count += 1
 
 
 @dataclass(frozen=True)
@@ -344,10 +365,11 @@ def launch_gui(
         "hf_pending": False,
         "settings_win": None,
         "closing": False,
+        "refreshing_table": False,
         "link_running": False,
         "status_refresh_running": False,
         "status_seq": 0,
-        "ui_queue": queue.Queue(),
+        "ui_queue": UiQueue(),
         "ui_poll_id": None,
         "server_status": {"running": False, "ready": False, "health": "unreachable"},
         "last_log_path": str(default_log_path()),
@@ -371,27 +393,25 @@ def launch_gui(
             return
         try:
             fn()
-        except (tk.TclError, RuntimeError):
-            pass
+        except Exception:
+            logging.getLogger(__name__).exception("GUI callback failed")
 
     def _ui_call(fn: Callable[[], Any]) -> None:
         if state["closing"]:
             return
-        state["ui_queue"].put(fn)
+        state["ui_queue"].post(fn)
 
     def _drain_ui_queue() -> None:
         if state["closing"] or not _alive():
             return
-        while True:
-            try:
-                fn = state["ui_queue"].get_nowait()
-            except queue.Empty:
-                break
-            _safe(fn)
         try:
-            state["ui_poll_id"] = root.after(30, _drain_ui_queue)
-        except tk.TclError:
-            state["ui_poll_id"] = None
+            state["ui_queue"].drain(_safe)
+        finally:
+            if not state["closing"] and _alive():
+                try:
+                    state["ui_poll_id"] = root.after(30, _drain_ui_queue)
+                except tk.TclError:
+                    state["ui_poll_id"] = None
 
     def _widget_alive(widget: Any) -> bool:
         try:
@@ -898,6 +918,9 @@ def launch_gui(
             except tk.TclError:
                 pass
         _sync_action_states()
+        if not flag and state.get("rescan_pending") and not state["link_running"] and not state["scan_inflight"] and not state["closing"]:
+            state["rescan_pending"] = False
+            _start_background_scan()
 
     def _apply_server_status(st: dict[str, Any], *, bump: bool = True) -> None:
         if bump:
@@ -1018,7 +1041,11 @@ def launch_gui(
             last_model=state["cfg"].last_model,
         )
         prev_sel = _get_selected_meta()
-        tree.delete(*tree.get_children())
+        state["refreshing_table"] = True
+        try:
+            tree.delete(*tree.get_children())
+        finally:
+            state["refreshing_table"] = False
         state["item_to_meta"].clear()
         last_path = state["cfg"].last_model
         reselect_id: Optional[str] = None
@@ -1050,7 +1077,7 @@ def launch_gui(
         _update_empty_state(len(rows))
 
     def _on_select(_event: Any = None) -> None:
-        if not _alive():
+        if not _alive() or state.get("refreshing_table"):
             return
         meta = _get_selected_meta()
         if meta is None:
@@ -1112,13 +1139,16 @@ def launch_gui(
             os.startfile(str(target))  # type: ignore[attr-defined]
             return
         opener = ["open", str(target)] if sys_lower == "darwin" else ["xdg-open", str(target)]
-        subprocess.run(
-            opener,
-            timeout=5.0,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        threading.Thread(
+            target=lambda: subprocess.run(
+                opener,
+                timeout=5.0,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ),
+            daemon=True,
+        ).start()
 
     def _reveal_selected() -> None:
         meta = _get_selected_meta()
@@ -1215,7 +1245,11 @@ def launch_gui(
                 return
             current_path = state.get("last_log_path") or str(default_log_path())
             log_path_var.set(f"Log: {current_path}")
-            content = read_log_tail(Path(current_path), max_lines=250, max_bytes=65536)
+            try:
+                minimized = bool(win.state() == "iconic")
+            except tk.TclError:
+                minimized = False
+            content = state.get("log_last_content") if minimized else read_log_tail(Path(current_path), max_lines=250, max_bytes=65536)
             if content != state.get("log_last_content"):
                 state["log_last_content"] = content
                 try:
@@ -1348,7 +1382,10 @@ def launch_gui(
 
                 _ui_call(_scan_failed)
                 return
-            cached_models = enrich_models_with_hf(local_models, enabled=False)
+            try:
+                cached_models = enrich_models_with_hf(local_models, enabled=False)
+            except Exception:
+                cached_models = local_models
             will_hf = bool(c.hf_lookup and not no_hf and cached_models)
 
             def _apply_local() -> None:
@@ -1419,6 +1456,8 @@ def launch_gui(
                 return
             state["scan_inflight"] = False
             if state["rescan_pending"] and not state["closing"]:
+                if state["busy"] or state["link_running"]:
+                    return
                 state["rescan_pending"] = False
                 _start_background_scan()
 

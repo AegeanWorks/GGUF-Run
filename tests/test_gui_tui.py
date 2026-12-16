@@ -52,6 +52,26 @@ def _fit(gb: float, *, status: str = "fits_vram", max_ctx: int | None = 32768, e
 
 
 class TestGuiPureLogic(unittest.TestCase):
+    def test_ui_queue_preserves_order_and_continues_after_error(self) -> None:
+        q = gui.UiQueue()
+        seen: list[int] = []
+        errors: list[str] = []
+
+        def call(fn) -> None:
+            try:
+                fn()
+            except ValueError as exc:
+                errors.append(str(exc))
+
+        q.post(lambda: seen.append(1))
+        q.post(lambda: (_ for _ in ()).throw(ValueError("bad callback")))
+        q.post(lambda: seen.append(2))
+        drained = q.drain(call)
+        self.assertEqual(drained, 3)
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(errors, ["bad callback"])
+        self.assertEqual(q.drain(call), 0)
+
     def test_ctx_parsing_resolve_and_format(self) -> None:
         inputs = ["", "   ", "16k", "32K", " 64k ", "512", "511", "0", "-1", "abc", "1.5k", "8193"]
         for raw in inputs:
