@@ -21,6 +21,14 @@ from gguf_run.discovery import discover_gguf_models, find_llama_server, suggest_
 from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
+from gguf_run.hf_download import (
+    HfFile,
+    download_hf_gguf_file,
+    list_repo_gguf_files,
+    parse_repo_id,
+    search_hf_gguf_models,
+    select_repo_gguf_files,
+)
 from gguf_run.hf_lookup import enrich_models_with_hf
 from gguf_run.server import get_server_status, start_server, stop_server
 from gguf_run.settings_menu import (
@@ -389,6 +397,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install or update the single reusable OpenCode/T3 local-model provider in opencode.json.",
     )
+    parser.add_argument(
+        "--download",
+        metavar="REPO",
+        help="Download GGUF model file(s) from a Hugging Face repo id or URL (e.g. Qwen/Qwen2.5-7B-Instruct-GGUF).",
+    )
+    parser.add_argument(
+        "--hf-file",
+        action="append",
+        dest="hf_files",
+        default=[],
+        help="GGUF filename inside the repo to download (repeatable; default: single file or full shard set).",
+    )
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        help="Destination folder for --download (default: first configured models folder).",
+    )
+    parser.add_argument(
+        "--hf-search",
+        metavar="QUERY",
+        help="Search Hugging Face for GGUF model repos and print matching repo ids.",
+    )
     return parser
 
 
@@ -403,6 +433,149 @@ def _parse_gpu_layers_arg(raw: str, recommended: int) -> int:
             f"Invalid --gpu-layers value '{raw}'. "
             "Why: expected an integer or 'auto'. Fix: pass e.g. --gpu-layers 99 or --gpu-layers auto."
         ) from exc
+
+
+def _format_size(size_bytes: Optional[int]) -> str:
+    if size_bytes is None:
+        return "?"
+    return f"{size_bytes / (1024 ** 3):.2f} GB"
+
+
+def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: bool) -> Optional[list[HfFile]]:
+    if requested:
+        chosen: list[HfFile] = []
+        by_name = {f.name: f for f in files}
+        by_base = {Path(f.name).name: f for f in files}
+        for raw in requested:
+            match = by_name.get(raw) or by_base.get(raw)
+            if match is None:
+                print(f"Error: File '{raw}' not found in repo.", file=sys.stderr)
+                print("Available GGUF files:", file=sys.stderr)
+                for f in files:
+                    print(f"  {f.name} ({_format_size(f.size_bytes)})", file=sys.stderr)
+                return None
+            chosen.append(match)
+        return list({f.name: f for f in chosen}.values())
+
+    default = select_repo_gguf_files(files)
+    if default:
+        return default
+    if not interactive:
+        print(
+            "Error: Repository contains multiple GGUF files; pass --hf-file <name> (repeatable).",
+            file=sys.stderr,
+        )
+        print("Available GGUF files:", file=sys.stderr)
+        for f in files:
+            print(f"  {f.name} ({_format_size(f.size_bytes)})", file=sys.stderr)
+        return None
+
+    print("\nGGUF files in repository:")
+    for idx, f in enumerate(files, start=1):
+        print(f"  [{idx}] {f.name}  ({_format_size(f.size_bytes)})")
+    try:
+        answer = input("Select file number (or 'a' for all, Enter = 1): ").strip().lower()
+    except EOFError:
+        answer = ""
+    if not answer:
+        return [files[0]]
+    if answer == "a":
+        return list(files)
+    if answer.isdigit() and 1 <= int(answer) <= len(files):
+        return [files[int(answer) - 1]]
+    print(f"Error: Invalid selection '{answer}'.", file=sys.stderr)
+    return None
+
+
+def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
+    if args.hf_search:
+        try:
+            repos = search_hf_gguf_models(args.hf_search)
+        except Exception as exc:
+            print(f"Error: Hugging Face search failed: {exc}", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps({"query": args.hf_search, "repos": repos}, indent=2))
+        elif repos:
+            for repo in repos:
+                print(repo)
+        else:
+            print(f"No GGUF repositories found for '{args.hf_search}'.")
+        return 0
+
+    try:
+        repo = parse_repo_id(args.download)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    dest_raw = args.dest or (cfg.models_dirs[0] if cfg.models_dirs else None)
+    if not dest_raw:
+        print(
+            "Error: No destination folder for --download. "
+            "Why: no models folder is configured yet. "
+            "Fix: pass --dest <folder>, --models-dir <folder> --save-dir, or run --setup.",
+            file=sys.stderr,
+        )
+        return 2
+    dest_dir = Path(dest_raw).expanduser()
+    print(f"Fetching file list for {repo}...", flush=True)
+    try:
+        files = list_repo_gguf_files(repo)
+    except Exception as exc:
+        print(f"Error: Could not list {repo} on Hugging Face: {exc}", file=sys.stderr)
+        return 1
+    if not files:
+        print(f"Error: No .gguf files found in {repo}.", file=sys.stderr)
+        return 1
+    chosen = _choose_hf_files(files, args.hf_files, interactive=sys.stdin.isatty())
+    if chosen is None:
+        return 2
+    is_tty = sys.stdout.isatty()
+    saved_paths: list[Path] = []
+    for file in chosen:
+        print(f"Downloading {file.name} ({_format_size(file.size_bytes)}) -> {dest_dir}", flush=True)
+        last_pct = -1
+        last_chunk = -1
+
+        def _progress(downloaded: int, total: Optional[int]) -> None:
+            nonlocal last_pct, last_chunk
+            if total and total > 0:
+                pct = int(downloaded * 100 / total)
+                if pct >= last_pct + 5 or downloaded == total:
+                    last_pct = pct
+                    if is_tty:
+                        print(
+                            f"\r  {pct:3d}%  {_format_size(downloaded)} / {_format_size(total)}",
+                            end="",
+                            flush=True,
+                        )
+            elif is_tty:
+                chunk_idx = downloaded // DOWNLOAD_PROGRESS_STEP
+                if chunk_idx != last_chunk:
+                    last_chunk = chunk_idx
+                    print(f"\r  {_format_size(downloaded)} downloaded", end="", flush=True)
+
+        try:
+            path = download_hf_gguf_file(repo, file.name, dest_dir, progress=_progress)
+        except KeyboardInterrupt:
+            if is_tty:
+                print("")
+            print(f"Download cancelled: {file.name}", file=sys.stderr)
+            return 130
+        except Exception as exc:
+            if is_tty:
+                print("")
+            print(f"Error: Download failed for {file.name}: {exc}", file=sys.stderr)
+            return 1
+        if is_tty:
+            print("")
+        saved_paths.append(path)
+        print(f"Saved: {path}", flush=True)
+    print(f"Downloaded {len(saved_paths)} file(s) to {dest_dir}. Run --list to inspect fit.")
+    return 0
+
+
+DOWNLOAD_PROGRESS_STEP = 64 * 1024 * 1024
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -457,6 +630,12 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         ctx = parsed_ctx
 
+    if args.download or args.hf_search:
+        if args.download and args.hf_search:
+            print("Error: --download and --hf-search cannot be combined.", file=sys.stderr)
+            return 2
+        return _run_hf_download(args, cfg)
+
     if args.status:
         status = get_server_status(host=host, port=port)
         if args.as_json:
@@ -490,7 +669,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     if args.save_dir and not args.models_dirs:
         print("Warning: --save-dir has no effect without --models-dir.", file=sys.stderr)
 
-    if args.as_json and not (args.list or args.status):
+    if args.as_json and not (args.list or args.status or args.hf_search):
         print(
             "Error: --json requires --list or --status. "
             "Why: only those commands produce machine-readable output. "

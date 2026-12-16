@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `24`
-- **Total Classes**: `18`
-- **Total Top-Level Functions**: `131`
-- **Total Class Methods**: `71`
-- **Total Source Lines**: `7701`
+- **Total Python Modules**: `26`
+- **Total Classes**: `22`
+- **Total Top-Level Functions**: `141`
+- **Total Class Methods**: `84`
+- **Total Source Lines**: `8567`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`24` module(s))
+- **Indexed**: python (`26` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `1003` lines
+**Size**: `1190` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -63,6 +63,9 @@
 - `def resolve_model_choice(query, models)` - *Resolve a 1-based index, exact path, or case-insensitive substring match.*
 - `def build_parser()`
 - `def _parse_gpu_layers_arg(raw, recommended)`
+- `def _format_size(size_bytes)`
+- `def _choose_hf_files(files, requested, *, interactive)`
+- `def _run_hf_download(args, cfg)`
 - `def main(argv)`
 - `def _main_impl(argv)`
 
@@ -174,7 +177,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2133` lines
+**Size**: `2468` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -215,6 +218,28 @@
 - `def _detect_vram_nvidia_smi()`
 - `def _detect_vram_rocm_smi()` - *Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi.*
 - `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
+
+---
+
+### [`gguf_run/hf_download.py`](gguf_run/hf_download.py)
+> *Hugging Face Hub GGUF search and streaming download support.*
+
+**Size**: `206` lines
+
+**Classes:**
+- `class HfFile` - *One GGUF file inside a Hugging Face repository.*
+  - Property `.size_gb`
+- `class _HfHttpsRedirectHandler` - *Allow https redirects only to huggingface.co and its CDN subdomains.*
+  - Method `.redirect_request(req, fp, code, msg, headers, newurl)`
+
+**Functions:**
+- `def parse_repo_id(value)` - *Accept 'owner/repo' or a huggingface.co model URL and return the repo id.*
+- `def _validate_filename(filename)`
+- `def _http_open(url, timeout, headers)`
+- `def search_hf_gguf_models(query, *, limit, timeout)` - *Search Hugging Face for GGUF model repositories matching query.*
+- `def list_repo_gguf_files(repo_id, *, timeout)` - *Return all .gguf files in a Hugging Face repo with optional sizes.*
+- `def download_hf_gguf_file(repo_id, filename, dest_dir, *, progress, timeout, resume)` - *Download one GGUF file from Hugging Face to dest_dir atomically.*
+- `def select_repo_gguf_files(files)` - *Return the unambiguous default set: the single GGUF or a complete shard set.*
 
 ---
 
@@ -320,7 +345,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `194` lines
+**Size**: `192` lines
 
 **Classes:**
 - `class TestCli`
@@ -416,6 +441,28 @@
 **Functions:**
 - `def _meta(path, name, *, model_type, quant, size_gb)`
 - `def _fit(gb, *, status, max_ctx, exact)`
+
+---
+
+### [`tests/test_hf_download.py`](tests/test_hf_download.py)
+> *Unit tests for Hugging Face GGUF search and download helpers.*
+
+**Size**: `140` lines
+
+**Classes:**
+- `class _FakeResponse`
+  - Method `.__init__(payload, *, status, headers)`
+  - Method `.read(size)`
+  - Method `.__enter__()`
+  - Method `.__exit__(*_exc)`
+- `class TestHfDownload`
+  - Method `.setUp()`
+  - Method `.test_parse_repo_id_accepts_id_and_url()`
+  - Method `.test_list_repo_files_filters_gguf_and_sizes()`
+  - Method `.test_download_writes_atomically_and_rejects_unsafe_names()`
+  - Method `.test_select_repo_files_handles_single_and_shards()`
+  - Method `.test_cli_hf_search_and_download()`
+  - Method `.test_cli_download_requires_destination()`
 
 ---
 

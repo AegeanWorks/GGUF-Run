@@ -25,6 +25,13 @@ from gguf_run.discovery import discover_gguf_models, find_llama_server, suggest_
 from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
+from gguf_run.hf_download import (
+    HfFile,
+    download_hf_gguf_file,
+    list_repo_gguf_files,
+    parse_repo_id,
+    search_hf_gguf_models,
+)
 from gguf_run.hf_lookup import default_hf_cache_path, enrich_models_with_hf
 from gguf_run.server import default_log_path, get_server_status, start_server, stop_server
 
@@ -367,6 +374,8 @@ def launch_gui(
         "scanning": True,
         "hf_pending": False,
         "settings_win": None,
+        "download_win": None,
+        "download_running": False,
         "closing": False,
         "refreshing_table": False,
         "link_running": False,
@@ -576,6 +585,8 @@ def launch_gui(
     refresh_btn.pack(side="right", padx=(6, 0))
     browse_btn = _btn(toolbar, "Browse Folder", lambda: _browse_models_folder(), kind="secondary")
     browse_btn.pack(side="right", padx=(6, 0))
+    download_btn = _btn(toolbar, "Download HF", lambda: _open_download_dialog(), kind="secondary")
+    download_btn.pack(side="right", padx=(6, 0))
 
     # ---------------- Content: Model Table + Details Inspector ----------------
     content = tk.Frame(root, bg=BG_ROOT)
@@ -894,7 +905,7 @@ def launch_gui(
         locked = busy or linking
         running = bool(state["server_status"].get("running"))
         normal_or_disabled = "disabled" if locked else "normal"
-        for widget in (launch_btn, settings_btn, refresh_btn, browse_btn):
+        for widget in (launch_btn, settings_btn, refresh_btn, browse_btn, download_btn):
             widget.configure(state=normal_or_disabled)
         oc_pill_btn.configure(state="disabled" if locked else "normal")
         launch_active = busy and state.get("busy_kind") == "launch"
@@ -1789,6 +1800,323 @@ def launch_gui(
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _open_download_dialog() -> None:
+        if state["busy"] or state["closing"] or state["link_running"]:
+            return
+        existing_win = state.get("download_win")
+        if existing_win is not None and _widget_alive(existing_win):
+            try:
+                existing_win.deiconify()
+                existing_win.lift()
+                existing_win.focus_set()
+            except tk.TclError:
+                pass
+            return
+        c: AppConfig = state["cfg"]
+        win = tk.Toplevel(root)
+        win.title("Download GGUF from Hugging Face")
+        win.configure(bg=BG_CARD)
+        win.geometry(f"{int(760 * dpi)}x{int(560 * dpi)}")
+        win.minsize(int(640 * dpi), int(480 * dpi))
+        win.transient(root)
+        state["download_win"] = win
+
+        def _close_download() -> None:
+            if state.get("download_running"):
+                _set_status("Download in progress; wait for it to finish.", "warn")
+                return
+            state["download_win"] = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", _close_download)
+        win.bind("<Escape>", lambda _e: _close_download())
+
+        frame = tk.Frame(win, bg=BG_CARD, padx=16, pady=14)
+        frame.pack(fill="both", expand=True)
+        tk.Label(frame, text="Hugging Face GGUF Download", bg=BG_CARD, fg=FG_TEXT, font=title_font, anchor="w").pack(fill="x")
+        tk.Label(
+            frame,
+            text="Search for a GGUF repo or paste an owner/repo id or huggingface.co URL.",
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            font=meta_font,
+            anchor="w",
+        ).pack(fill="x", pady=(2, 8))
+
+        repo_var = tk.StringVar(value="")
+        query_var = tk.StringVar(value="")
+        dest_var = tk.StringVar(value=c.models_dirs[0] if c.models_dirs else "")
+        files_holder: list[HfFile] = []
+        repos_holder: list[str] = []
+
+        def _entry(parent: Any, var: tk.StringVar, width: int = 40) -> tk.Entry:
+            return tk.Entry(
+                parent,
+                textvariable=var,
+                bg=BG_INPUT,
+                fg=FG_TEXT,
+                insertbackground=FG_TEXT,
+                relief="flat",
+                font=body_font if width > 30 else meta_font,
+                width=width,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=ACCENT,
+            )
+
+        row1 = tk.Frame(frame, bg=BG_CARD)
+        row1.pack(fill="x", pady=3)
+        tk.Label(row1, text="Repo", bg=BG_CARD, fg=FG_MUTED, font=meta_font, width=8, anchor="w").pack(side="left")
+        repo_entry = _entry(row1, repo_var, width=42)
+        repo_entry.pack(side="left", fill="x", expand=True, ipady=4)
+
+        row_dest = tk.Frame(frame, bg=BG_CARD)
+        row_dest.pack(fill="x", pady=3)
+        tk.Label(row_dest, text="Save to", bg=BG_CARD, fg=FG_MUTED, font=meta_font, width=8, anchor="w").pack(side="left")
+        _entry(row_dest, dest_var, width=42).pack(side="left", fill="x", expand=True, ipady=4)
+        def _pick_download_dest() -> None:
+            picked = filedialog.askdirectory(title="Select download destination folder", parent=win)
+            if picked:
+                dest_var.set(str(Path(picked).expanduser().resolve()))
+
+        _btn(row_dest, "Browse", _pick_download_dest, kind="secondary").pack(side="left", padx=(6, 0))
+
+        row_search = tk.Frame(frame, bg=BG_CARD)
+        row_search.pack(fill="x", pady=(8, 3))
+        tk.Label(row_search, text="Search", bg=BG_CARD, fg=FG_MUTED, font=meta_font, width=8, anchor="w").pack(side="left")
+        search_hf_entry = _entry(row_search, query_var, width=20)
+        search_hf_entry.pack(side="left", fill="x", expand=True, ipady=4)
+
+        repos_list = tk.Listbox(
+            frame,
+            bg=BG_ROOT,
+            fg=FG_TEXT,
+            selectbackground=BG_SELECT,
+            selectforeground=FG_TEXT,
+            relief="flat",
+            height=4,
+            font=meta_font,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        repos_list.pack(fill="x", pady=(4, 8))
+
+        files_header = tk.Frame(frame, bg=BG_CARD)
+        files_header.pack(fill="x")
+        files_label = tk.Label(files_header, text="GGUF files", bg=BG_CARD, fg=FG_MUTED, font=meta_font, anchor="w")
+        files_label.pack(side="left")
+        progress_var = tk.StringVar(value="")
+        progress_label = tk.Label(files_header, textvariable=progress_var, bg=BG_CARD, fg=FG_MUTED, font=small_font, anchor="e")
+        progress_label.pack(side="right")
+
+        files_box = tk.Frame(frame, bg=BG_CARD)
+        files_box.pack(fill="both", expand=True, pady=(4, 6))
+        files_list = tk.Listbox(
+            files_box,
+            bg=BG_ROOT,
+            fg=FG_TEXT,
+            selectbackground=BG_SELECT,
+            selectforeground=FG_TEXT,
+            relief="flat",
+            font=meta_font,
+            selectmode="extended",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        files_scroll = ttk.Scrollbar(files_box, orient="vertical", command=files_list.yview)
+        files_list.configure(yscrollcommand=files_scroll.set)
+        files_list.pack(side="left", fill="both", expand=True)
+        files_scroll.pack(side="right", fill="y")
+
+        def _set_progress(text: str, kind: str = "muted") -> None:
+            colors = {"muted": FG_MUTED, "info": CYAN, "ok": GREEN_SOFT, "warn": YELLOW, "error": RED}
+            progress_var.set(text)
+            progress_label.configure(fg=colors.get(kind, FG_MUTED))
+
+        def _do_search() -> None:
+            query = query_var.get().strip()
+            if not query:
+                _set_progress("Type a search query first.", "warn")
+                return
+            _set_progress("Searching Hugging Face...", "info")
+            repos_list.delete(0, "end")
+            repos_holder.clear()
+
+            def _worker() -> None:
+                try:
+                    found = search_hf_gguf_models(query)
+                except Exception as exc:
+                    found = []
+                    err = str(exc)
+                else:
+                    err = ""
+                def _apply() -> None:
+                    if state.get("download_win") is not win:
+                        return
+                    if err:
+                        _set_progress(f"Search failed: {err}", "error")
+                        return
+                    repos_holder.extend(found)
+                    for repo in found:
+                        repos_list.insert("end", repo)
+                    _set_progress(
+                        f"{len(found)} repo(s) found. Click one, then Fetch Files." if found else "No GGUF repos found.",
+                        "ok" if found else "warn",
+                    )
+                _ui_call(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _pick_repo(_event: Any = None) -> None:
+            sel = repos_list.curselection()
+            if sel and 0 <= sel[0] < len(repos_holder):
+                repo_var.set(repos_holder[sel[0]])
+
+        def _refresh_files() -> None:
+            raw_repo = repo_var.get().strip()
+            if not raw_repo:
+                _set_progress("Enter a repo id first.", "warn")
+                return
+            try:
+                repo = parse_repo_id(raw_repo)
+            except ValueError as exc:
+                _set_progress(str(exc), "error")
+                return
+            _set_progress(f"Fetching file list for {repo}...", "info")
+            files_list.delete(0, "end")
+            files_holder.clear()
+            files_label.configure(text=f"GGUF files ({repo})")
+
+            def _worker() -> None:
+                try:
+                    found = list_repo_gguf_files(repo)
+                except Exception as exc:
+                    found = []
+                    err = str(exc)
+                else:
+                    err = ""
+                def _apply() -> None:
+                    if state.get("download_win") is not win:
+                        return
+                    if err:
+                        _set_progress(f"Could not list files: {err}", "error")
+                        return
+                    files_holder.extend(found)
+                    for f in found:
+                        size = f"{f.size_gb:.2f} GB" if f.size_gb is not None else "? GB"
+                        files_list.insert("end", f"{f.name}   ({size})")
+                    if found:
+                        files_list.selection_set(0)
+                        _set_progress(f"{len(found)} GGUF file(s). Select one or more, then Download.", "ok")
+                    else:
+                        _set_progress("No .gguf files found in that repo.", "warn")
+                _ui_call(_apply)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _download_selected(all_files: bool = False) -> None:
+            if state.get("download_running"):
+                return
+            if not files_holder:
+                _set_progress("Fetch files first.", "warn")
+                return
+            raw_repo = repo_var.get().strip()
+            try:
+                repo = parse_repo_id(raw_repo)
+            except ValueError as exc:
+                _set_progress(str(exc), "error")
+                return
+            dest_text = dest_var.get().strip()
+            if not dest_text:
+                _set_progress("Choose a destination folder.", "warn")
+                return
+            dest_dir = Path(dest_text).expanduser()
+            if all_files:
+                chosen = list(files_holder)
+            else:
+                indices = list(files_list.curselection()) or [0]
+                chosen = [files_holder[i] for i in indices if 0 <= i < len(files_holder)]
+            if not chosen:
+                _set_progress("Select at least one file.", "warn")
+                return
+            state["download_running"] = True
+            _sync_action_states()
+            _set_progress(f"Downloading {len(chosen)} file(s) to {dest_dir}...", "info")
+
+            def _worker() -> None:
+                saved: list[Path] = []
+                try:
+                    for idx, f in enumerate(chosen, start=1):
+                        last_pct = -1
+
+                        def _progress(dl: int, total: Optional[int]) -> None:
+                            nonlocal last_pct
+                            if total and total > 0:
+                                pct = int(dl * 100 / total)
+                                if pct >= last_pct + 2 or dl == total:
+                                    last_pct = pct
+
+                                    def _upd(text: str = f"[{idx}/{len(chosen)}] {f.name}: {pct}%") -> None:
+                                        if state.get("download_win") is win:
+                                            _set_progress(text, "info")
+
+                                    _ui_call(_upd)
+
+                        saved.append(download_hf_gguf_file(repo, f.name, dest_dir, progress=_progress))
+                    err_text = ""
+                except Exception as exc:
+                    err_text = str(exc)
+
+                def _done() -> None:
+                    state["download_running"] = False
+                    _sync_action_states()
+                    if err_text:
+                        _set_progress(f"Download failed: {err_text}", "error")
+                        messagebox.showerror("Download Failed", err_text, parent=win if _widget_alive(win) else root)
+                        return
+                    _set_progress(f"Downloaded {len(saved)} file(s) to {dest_dir}.", "ok")
+                    current_cfg = state["cfg"]
+                    resolved_dest = str(dest_dir.expanduser().resolve())
+                    if resolved_dest not in current_cfg.models_dirs:
+                        new_cfg = replace(
+                            current_cfg,
+                            models_dirs=tuple(dict.fromkeys([*current_cfg.models_dirs, resolved_dest])),
+                            setup_complete=True,
+                        )
+                        try:
+                            save_config(new_cfg, path=config_path)
+                            state["cfg"] = new_cfg
+                        except OSError as exc:
+                            _set_status(f"Downloaded, but could not save models folder: {exc}", "warn")
+                    dest_var.set(resolved_dest)
+                    _update_header_badges()
+                    _start_background_scan()
+                    _set_status(f"Downloaded {len(saved)} GGUF file(s) to {resolved_dest}.", "ok")
+
+                _ui_call(_done)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        actions = tk.Frame(frame, bg=BG_CARD)
+        actions.pack(fill="x", pady=(4, 0))
+        _btn(actions, "Search", _do_search, kind="secondary").pack(side="left")
+        _btn(actions, "Fetch Files", _refresh_files, kind="secondary").pack(side="left", padx=(6, 0))
+        _btn(actions, "Download Selected", lambda: _download_selected(False), kind="primary").pack(side="left", padx=(12, 0))
+        _btn(actions, "Download All", lambda: _download_selected(True), kind="secondary").pack(side="left", padx=(6, 0))
+        _btn(actions, "Close", _close_download, kind="quiet").pack(side="right")
+
+        search_hf_entry.bind("<Return>", lambda _e: _do_search())
+        repo_entry.bind("<Return>", lambda _e: _refresh_files())
+        repos_list.bind("<<ListboxSelect>>", _pick_repo)
+        repos_list.bind("<Double-1>", lambda _e: (_pick_repo(), _refresh_files()))
+        try:
+            repo_entry.focus_set()
+        except tk.TclError:
+            pass
+
     def _open_settings_dialog() -> None:
         if state["busy"] or state["closing"] or state["link_running"]:
             return
@@ -2088,6 +2416,13 @@ def launch_gui(
         if settings_win is not None:
             try:
                 settings_win.destroy()
+            except tk.TclError:
+                pass
+        download_win = state.get("download_win")
+        state["download_win"] = None
+        if download_win is not None:
+            try:
+                download_win.destroy()
             except tk.TclError:
                 pass
         try:
