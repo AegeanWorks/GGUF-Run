@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797411915.61469,
-    "completed_head": "c41ffb0d510b9b5f9d866d217b9e7dfa3e08c9e8",
-    "completed_tree": "7509f4bb968f4c0b166ad836b62140a06c9078ff",
+    "completed_at": 1797412598.55287,
+    "completed_head": "f42919da3a8bb21a9f838a3cac92c6537b8c0dfa",
+    "completed_tree": "d36ab27c7e2f0498a8e87b1fb17397e0be726832",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797419080.87256,
+    "lease_until": 1797419781.91925,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T15",
-    "updated_at": 1797411880.87256,
+    "task_id": "T16",
+    "updated_at": 1797412581.91925,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "checklists": "passed",
-      "description": "[4/4] 6/6 AIKit gates passed (30 tests); replaced slow PowerShell RAM/VRAM probes with <16ms ctypes GlobalMemoryStatusEx and built instant dark-mode native desktop GUI (gguf_run/gui.py)",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T9",
-      "timestamp": 1797365727.43097,
-      "timestamp_str": "2026-12-15 23:15:27",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T9' completed successfully.",
-      "head": "9ed3a2202b85a98edce53999df997623df695aee",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T9",
-      "timestamp": 1797365759.99785,
-      "timestamp_str": "2026-12-15 23:15:59"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/6] Apply GUI visual/design, startup-performance, workflow, OpenCode-bridge, and TUI/testability upgrades from the 6 UI/design audit subagents",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Instant model display decoupled from expensive hardware probes, crisp HiDPI dark UI with clear launch hierarchy and shortcuts, live server log and model details panels, non-blocking OpenCode/T3 bridge, robust JSONC/provider schema handling, and headless unit tests for GUI/TUI pure logic",
-        "mitigation": "Keep existing public functions backward compatible with default args, guard all Tk callbacks against destroyed window (TclError), preserve all existing tests while adding new headless tests, and run aikit check gguf-run before commit/push",
-        "risks": "Contract: client_sync status gains fields and provider schema support; GUI layout rewritten while keeping CLI flags; Dependency: none (stdlib only); Concurrency: background scan/HF/status/link workers must marshal safely via root.after and generation guards; State: config/opencode.json writes remain atomic with .bak backups",
-        "why": "User asked to run UI/design audits again and work on their findings; the current GUI/TUI has startup lag, stacked blocking calls, weak visual hierarchy, missing log/details/copy controls, and OpenCode sync edge-case gaps"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "80d6634aa5a02eca77e8f8f68e085841313a9b3f223dc46cc3d721feeaf40c99",
-      "status": "in_progress",
-      "task_id": "T10",
-      "timestamp": 1797367876.01474,
-      "timestamp_str": "2026-12-15 23:51:16",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -412,6 +353,65 @@
       "task_id": "T15",
       "timestamp": 1797411915.61469,
       "timestamp_str": "2026-12-16 12:05:15"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Apply GUI threading audit fixes: extracted UiQueue with tested ordered drain and error containment, reschedule in finally, rescan_pending preserved/re-armed, models worker fallback, table-refresh selection guard, nonblocking file manager, minimized log skip",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Prevents silent async UI freeze if any callback raises, adds test coverage for queue dispatch semantics, fixes lost refresh and misleading scanning state",
+        "mitigation": "49 tests pass, 6/6 gates pass",
+        "risks": "contract: none; dependency: none; concurrency: queue drain exception containment; state: rescan_pending re-arm",
+        "why": "Work on findings from free-model GUI threading and tests audit subagent"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "41462fe41b6c4e97b886ef9e1a26e53acd2c38628346ee13268b9e639208d448",
+      "status": "in_progress",
+      "task_id": "T16",
+      "timestamp": 1797412579.36869,
+      "timestamp_str": "2026-12-16 12:16:19",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (49 tests in 0.8s); applied GUI threading and tests audit fixes",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T16",
+      "timestamp": 1797412581.91925,
+      "timestamp_str": "2026-12-16 12:16:21",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T16' completed successfully.",
+      "head": "f42919da3a8bb21a9f838a3cac92c6537b8c0dfa",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T16",
+      "timestamp": 1797412598.55287,
+      "timestamp_str": "2026-12-16 12:16:38"
     }
   ],
   "version": 1
