@@ -468,6 +468,11 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     f"Running ({state_word}): {status.get('model_name') or 'llama-server'} "
                     f"on http://{status['host']}:{status['port']}/v1 (PID {status.get('pid')})"
                 )
+                if status.get("untracked"):
+                    print(
+                        "Warning: a service is responding on this port but the tracked llama-server PID is not verified.",
+                        file=sys.stderr,
+                    )
             else:
                 print(f"Stopped: no llama-server responding on http://{host}:{port}")
         return 0
@@ -495,6 +500,27 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     if args.gui and not args.cli:
+        conflicting = [
+            name
+            for name, flag in (
+                ("--list", args.list),
+                ("--model", bool(args.model)),
+                ("--status", args.status),
+                ("--stop", args.stop),
+                ("--settings", args.settings),
+                ("--setup", args.setup),
+                ("--setup-opencode", args.setup_opencode),
+            )
+            if flag
+        ]
+        if conflicting:
+            print(
+                f"Error: --gui cannot be combined with {', '.join(conflicting)}. "
+                "Why: they select different top-level commands. "
+                "Fix: run --gui alone, or pass --cli to use the terminal flow.",
+                file=sys.stderr,
+            )
+            return 2
         try:
             from gguf_run.gui import launch_gui
 
@@ -537,6 +563,12 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if ok else 1
 
     dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
+    for raw_dir in dirs:
+        if not raw_dir.expanduser().is_dir():
+            print(
+                f"Warning: models folder not found and will be skipped: {raw_dir}",
+                file=sys.stderr,
+            )
     if args.models_dirs and args.save_dir:
         merged = tuple(dict.fromkeys([str(Path(d).expanduser().resolve()) for d in dirs]))
         cfg = replace(cfg, models_dirs=merged)

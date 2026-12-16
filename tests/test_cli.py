@@ -160,6 +160,35 @@ class TestCli(unittest.TestCase):
         self.assertEqual(kwargs["ctx"], 32768)
         self.assertEqual(kwargs["port"], 9090)
 
+    def test_gui_conflict_and_tclerror_fallback(self) -> None:
+        cfg_file = self.tmp_dir / "config.json"
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = main(["--config", str(cfg_file), "--gui", "--list"])
+        self.assertEqual(code, 2)
+        self.assertIn("--gui cannot be combined", stderr.getvalue())
+
+        with (
+            patch("gguf_run.cli.run_first_run_setup", return_value=AppConfig()),
+            patch("gguf_run.gui.launch_gui", side_effect=RuntimeError("no display")),
+            patch("gguf_run.cli.detect_hardware", return_value=HardwareInfo(0.0, 0.0, 0.0, 0.0)),
+            patch("gguf_run.cli.find_llama_server", return_value=None),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main(["--config", str(cfg_file), "--gui", "--no-hf"])
+        self.assertIn(code, (0, 2))
+
+    def test_prompt_models_dirs_eof_keeps_config(self) -> None:
+        cfg = AppConfig()
+        with (
+            patch("gguf_run.cli.suggest_model_dirs", return_value=[]),
+            patch("builtins.input", side_effect=EOFError),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = _prompt_models_dirs(cfg, self.tmp_dir / "c.json")
+        self.assertEqual(result, cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

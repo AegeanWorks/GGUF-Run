@@ -9,8 +9,8 @@
 - **Total Python Modules**: `24`
 - **Total Classes**: `18`
 - **Total Top-Level Functions**: `131`
-- **Total Class Methods**: `69`
-- **Total Source Lines**: `7627`
+- **Total Class Methods**: `71`
+- **Total Source Lines**: `7701`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `971` lines
+**Size**: `1003` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -174,7 +174,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2124` lines
+**Size**: `2133` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -244,7 +244,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `472` lines
+**Size**: `476` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -320,7 +320,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `165` lines
+**Size**: `194` lines
 
 **Classes:**
 - `class TestCli`
@@ -332,6 +332,8 @@
   - Method `.test_browse_option_auto_continues_immediately()`
   - Method `.test_gui_helper_ctx_parsing()`
   - Method `.test_setup_opencode_uses_explicit_ctx_flag()`
+  - Method `.test_gui_conflict_and_tclerror_fallback()`
+  - Method `.test_prompt_models_dirs_eof_keeps_config()`
 
 ---
 

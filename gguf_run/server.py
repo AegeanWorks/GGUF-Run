@@ -286,12 +286,16 @@ def get_server_status(
     ready, health_text = check_health(eff_host, eff_port, timeout=health_timeout)
     raw_pid = state.get("pid") if state else None
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
+    pid_verified = _is_pid_running(pid, require_llama_server=True) if pid is not None else False
     if ready or health_text == "loading":
-        alive = pid is not None
+        alive = True
+        untracked = not pid_verified
     else:
-        alive = _is_pid_running(pid, require_llama_server=True) if pid is not None else False
+        alive = pid_verified
+        untracked = False
     return {
         "running": alive or ready or health_text == "loading",
+        "untracked": untracked,
         "ready": ready,
         "health": health_text,
         "pid": pid,

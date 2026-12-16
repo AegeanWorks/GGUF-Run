@@ -1564,6 +1564,15 @@ def launch_gui(
             )
             return
         c: AppConfig = state["cfg"]
+        if c.default_host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+            if not messagebox.askyesno(
+                "Non-loopback Bind",
+                f"GGUF-Run is configured to bind to '{c.default_host}' (not loopback).\n"
+                "The API has no authentication and will be reachable from your network.\n"
+                "Start the server anyway?",
+                parent=root,
+            ):
+                return
         if state["server_status"].get("running"):
             if not messagebox.askyesno(
                 "Switch Model",
