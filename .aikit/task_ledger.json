@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797409864.88914,
-    "completed_head": "a5874c55a34b23dc9b7f6bc9e42e57af733cc3ad",
-    "completed_tree": "8ee15c6d60fe9e7d18fb8139c60fcc163304229f",
+    "completed_at": 1797410235.20415,
+    "completed_head": "4121a669d09be67c7e78898672954ed7f46f5e6f",
+    "completed_tree": "e77851a461d7c4c1b00a91443f22bc1e16f088e6",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797417049.88731,
+    "lease_until": 1797417418.71228,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T11",
-    "updated_at": 1797409849.88731,
+    "task_id": "T12",
+    "updated_at": 1797410218.71228,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "checklists": "passed",
-      "description": "[3/3] 6/6 AIKit gates passed (20 tests in 0.5s); added First-Run Setup wizard and interactive Main Menu",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T5",
-      "timestamp": 1797363346.4049,
-      "timestamp_str": "2026-12-15 22:35:46",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T5' completed successfully.",
-      "head": "3426dfa060cde93e903ea2c352a7642738a1f816",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T5",
-      "timestamp": 1797363347.92746,
-      "timestamp_str": "2026-12-15 22:35:47"
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "description": "[1/3] Apply P0/P1/P2 hardening and fixes from 8-subagent audit across gguf_meta, fit, hardware, discovery, hf_lookup, server, config, cli, settings_menu, launchers, and add server.py + edge-case tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Eliminates PID-reuse and pkill-f hazards, prevents HF cache poisoning and unbounded HTTP reads, fixes code-classifier false positives and multipart shard validation, adds --flash-attn/--server-arg/--stop-all, hardens launchers, and brings server.py under full unit test coverage",
-        "mitigation": "Preserve explicit --stop-all flag; keep backward-compatible config defaults; add comprehensive mocked unit tests for every fixed path and pass all 6/6 AIKit gates",
-        "risks": "Contract: stop_server default changes from global kill to tracked-PID kill (--stop-all for global); Dependency: none; Concurrency: os.replace retries; State: hf_lookup response/cache validation",
-        "why": "8 independent free subagents audited every module of gguf-run and surfaced concrete process-safety, parser, fit-math, HF-security, UX, and test-coverage gaps"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "5c905e9818c7e290f1ff9899a9d5cd4f08dcf33110707ed5d0511d737429a327",
-      "status": "in_progress",
-      "task_id": "T6",
-      "timestamp": 1797364674.66856,
-      "timestamp_str": "2026-12-15 22:57:54",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "antigravity:1ca9357d",
       "checklists": "passed",
@@ -412,6 +353,65 @@
       "task_id": "T11",
       "timestamp": 1797409864.88914,
       "timestamp_str": "2026-12-16 11:31:04"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Replace cross-thread Tk root.after dispatch in GUI with a thread-safe queue polled on the main thread; guard close cleanup",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Eliminates Tk calls from worker threads (winfo_exists/after in _ui_call), preventing intermittent TclError or crashes on Windows",
+        "mitigation": "Queue.Queue is thread-safe; main-thread drain uses existing _safe; ui_poll_id cancelled on close; 46 tests pass",
+        "risks": "contract: none; dependency: none; concurrency: UI callback dispatch latency <=30ms; state: ui_queue/ui_poll_id",
+        "why": "The GUI Threading & Stability audit subagent did not run in the previous conversation; perform its review and fix verified issues"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "6173d5aac00266e025387297bdfe9090c76d05b1ec770254f0822b05acacf82a",
+      "status": "in_progress",
+      "task_id": "T12",
+      "timestamp": 1797410217.02906,
+      "timestamp_str": "2026-12-16 11:36:57",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (46 tests in 0.8s); queue-based thread-safe GUI UI dispatch replacing cross-thread Tk calls",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T12",
+      "timestamp": 1797410218.71228,
+      "timestamp_str": "2026-12-16 11:36:58",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T12' completed successfully.",
+      "head": "4121a669d09be67c7e78898672954ed7f46f5e6f",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T12",
+      "timestamp": 1797410235.20415,
+      "timestamp_str": "2026-12-16 11:37:15"
     }
   ],
   "version": 1
