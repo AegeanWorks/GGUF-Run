@@ -10,7 +10,7 @@
 - **Total Classes**: `18`
 - **Total Top-Level Functions**: `126`
 - **Total Class Methods**: `61`
-- **Total Source Lines**: `7228`
+- **Total Source Lines**: `7245`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -175,7 +175,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `1970` lines
+**Size**: `1987` lines
 
 **Classes:**
 - `class ModelRow`

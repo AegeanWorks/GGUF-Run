@@ -343,6 +343,7 @@ def launch_gui(
         "closing": False,
         "link_running": False,
         "status_refresh_running": False,
+        "status_seq": 0,
         "server_status": {"running": False, "ready": False, "health": "unreachable"},
         "last_log_path": str(default_log_path()),
         "search_after_id": None,
@@ -870,7 +871,9 @@ def launch_gui(
                 pass
         _sync_action_states()
 
-    def _apply_server_status(st: dict[str, Any]) -> None:
+    def _apply_server_status(st: dict[str, Any], *, bump: bool = True) -> None:
+        if bump:
+            state["status_seq"] += 1
         state["server_status"] = st
         c: AppConfig = state["cfg"]
         if st.get("log_path"):
@@ -893,6 +896,7 @@ def launch_gui(
         if state["closing"] or state["status_refresh_running"]:
             return
         state["status_refresh_running"] = True
+        seq = state["status_seq"]
         c: AppConfig = state["cfg"]
 
         def _worker() -> None:
@@ -909,7 +913,9 @@ def launch_gui(
 
             def _apply() -> None:
                 state["status_refresh_running"] = False
-                _apply_server_status(st)
+                if state["status_seq"] != seq:
+                    return
+                _apply_server_status(st, bump=False)
 
             _ui_call(_apply)
 
@@ -1469,8 +1475,16 @@ def launch_gui(
                 parent=root,
             )
             return
-        ctx_var.set(format_ctx_short(ctx))
         c: AppConfig = state["cfg"]
+        if state["server_status"].get("running"):
+            if not messagebox.askyesno(
+                "Switch Model",
+                f"A llama-server is already running on {c.default_host}:{c.default_port}.\n"
+                f"Stop it and start '{meta.display_name}'?",
+                parent=root,
+            ):
+                return
+        ctx_var.set(format_ctx_short(ctx))
         fit = state["fit_by_path"].get(str(meta.path))
         if fit is None:
             fit = estimate_fit(meta, state["hw"], context_length=ctx)
@@ -1776,6 +1790,9 @@ def launch_gui(
 
         def _link_from_settings() -> None:
             parsed = parse_ctx_text(dctx_var.get())
+            if parsed is None:
+                messagebox.showerror("Invalid Context", "Context must be >= 512 (e.g. 16384 or 32k).", parent=win)
+                return
             _link_opencode(parsed, parent=win)
 
         def _save_and_close() -> None:
