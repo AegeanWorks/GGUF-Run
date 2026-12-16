@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `24`
 - **Total Classes**: `18`
-- **Total Top-Level Functions**: `126`
+- **Total Top-Level Functions**: `128`
 - **Total Class Methods**: `61`
-- **Total Source Lines**: `7339`
+- **Total Source Lines**: `7427`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `935` lines
+**Size**: `953` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -71,7 +71,7 @@
 ### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
 > *Optional auto-detected and one-click client config sync (OpenCode / T3 Code).*
 
-**Size**: `461` lines
+**Size**: `465` lines
 
 **Functions:**
 - `def default_opencode_config_path()`
@@ -80,12 +80,11 @@
 - `def _provider_containers(cfg)`
 - `def _provider_options(prov_val)`
 - `def _find_alias_providers(cfg, alias)`
-- `def _find_alias_provider(cfg, alias)`
 - `def get_opencode_integration_status(alias, config_path)` - *Inspect whether OpenCode has a reusable local-model provider configured.*
 - `def _reload_opencode_client_detail()`
 - `def _reload_opencode_client()`
 - `def _reload_suffix(reloaded, detail)`
-- `def _update_alias_entry(prov_val, entry, *, alias, base_url, ctx, model_name, set_base_url)`
+- `def _update_alias_entry(prov_val, entry, *, alias, base_url, ctx, model_name, set_base_url, schema_container)`
 - `def _backup_config(target)`
 - `def install_opencode_integration(*, host, port, ctx, alias, model_name, provider_key, config_path, reload_client)` - *Install or update a single reusable OpenCode/T3 local provider entry.*
 - `def sync_opencode_config(model_name, ctx, alias, *, host, port, config_path, reload_client)` - *Update OpenCode's reusable local model entry (UTF-8, no BOM) if present.*
@@ -241,7 +240,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `406` lines
+**Size**: `472` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -249,11 +248,14 @@
 **Functions:**
 - `def default_state_path()`
 - `def default_log_path()`
+- `def _url_host(host)`
 - `def is_port_in_use(host, port)` - *Return True if a TCP listener is accepting connections on host:port.*
 - `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
 - `def _load_state(state_path)`
 - `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid)`
+- `def _wait_pid_exit(pid, timeout)`
+- `def _force_kill_pid(pid)`
 - `def stop_server(host, port, state_path, stop_all_llama_servers)` - *Stop the tracked llama-server (and optionally any stray llama-server processes).*
 - `def get_server_status(host, port, state_path, *, health_timeout)` - *Return a status dictionary for the currently running llama-server.*
 - `def _tail_log(log_path, max_lines, max_bytes)`

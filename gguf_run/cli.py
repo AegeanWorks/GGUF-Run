@@ -410,6 +410,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.alias is not None:
+        args.alias = args.alias.strip()
+        if not args.alias:
+            print(
+                "Error: Invalid --alias ''. Why: model alias must not be empty. Fix: pass a non-empty alias, e.g. --alias local-model.",
+                file=sys.stderr,
+            )
+            return 2
+    if args.host is not None:
+        args.host = args.host.strip()
+        if not args.host:
+            print(
+                "Error: Invalid --host ''. Why: bind host must not be empty. Fix: pass a host such as 127.0.0.1.",
+                file=sys.stderr,
+            )
+            return 2
 
     cfg = load_config(path=args.config)
     host = args.host or cfg.default_host
@@ -913,6 +929,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         )
         if synced:
             sync_note = f"  Client sync: {msg}"
+        else:
+            print(f"Warning: client sync skipped: {msg}", file=sys.stderr)
 
     status_tag = green("Ready!") if handle.ready else "Started (still loading model)!"
     print(f"\n{status_tag}")

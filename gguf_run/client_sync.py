@@ -98,8 +98,10 @@ def _read_json_config(target: Path) -> tuple[Optional[dict[str, Any]], str, Opti
         return None, "missing_file", None
     try:
         raw = target.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return None, "read_error", str(exc)
+    if not raw.strip():
+        return None, "missing_file", None
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError as strict_exc:
@@ -144,16 +146,6 @@ def _find_alias_providers(
             if isinstance(entry, dict):
                 matches.append((container_key, prov_key, prov_val, entry))
     return matches
-
-
-def _find_alias_provider(
-    cfg: dict[str, Any], alias: str
-) -> Optional[tuple[str, dict[str, Any], dict[str, Any]]]:
-    matches = _find_alias_providers(cfg, alias)
-    if not matches:
-        return None
-    _container_key, prov_key, prov_val, entry = matches[0]
-    return prov_key, prov_val, entry
 
 
 def get_opencode_integration_status(
@@ -224,8 +216,16 @@ def _reload_opencode_client_detail() -> tuple[bool, str]:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         suffix = f": {detail[0][:160]}" if detail else ""
         return False, f"opencode reload exited {proc.returncode}{suffix}"
-    except subprocess.TimeoutExpired:
-        return False, "opencode reload timed out"
+    except subprocess.TimeoutExpired as exc:
+        partial = ""
+        for stream in (exc.stdout, exc.stderr):
+            if stream:
+                text = stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else str(stream)
+                lines = text.strip().splitlines()
+                if lines:
+                    partial = f" ({lines[0][:160]})"
+                    break
+        return False, f"opencode reload timed out{partial}"
     except OSError as exc:
         return False, f"opencode reload failed: {exc}"
 
@@ -252,13 +252,14 @@ def _update_alias_entry(
     ctx: int,
     model_name: str,
     set_base_url: bool,
+    schema_container: str = "providers",
 ) -> None:
     if set_base_url and base_url:
         settings, settings_key = _provider_options(prov_val)
         if settings is None:
+            settings_key = "options" if schema_container == "provider" else "settings"
             settings = {}
-            settings_key = "settings"
-            prov_val["settings"] = settings
+            prov_val[settings_key] = settings
         settings["baseURL"] = base_url
         if not settings.get("apiKey"):
             settings["apiKey"] = "local-no-key"
@@ -316,7 +317,7 @@ def install_opencode_integration(
     matches = _find_alias_providers(cfg, alias)
     if matches:
         active_key = matches[0][1]
-        for _container_key, _prov_key, prov_val, entry in matches:
+        for container_key, _prov_key, prov_val, entry in matches:
             _update_alias_entry(
                 prov_val,
                 entry,
@@ -325,6 +326,7 @@ def install_opencode_integration(
                 ctx=ctx,
                 model_name=model_name,
                 set_base_url=True,
+                schema_container=container_key,
             )
         action_word = "updated"
     else:
@@ -361,17 +363,18 @@ def install_opencode_integration(
             models[alias] = entry_payload
             settings, settings_key = _provider_options(prov_val)
             if settings is None:
+                settings_key = "options" if _container_key == "provider" else "settings"
                 settings = {}
-                settings_key = "settings"
-                prov_val["settings"] = settings
+                prov_val[settings_key] = settings
             settings["baseURL"] = base_url
             if not settings.get("apiKey"):
                 settings["apiKey"] = "local-no-key"
         else:
+            settings_slot = "options" if _container_key == "provider" else "settings"
             providers[provider_key] = {
                 "name": DEFAULT_PROVIDER_NAME,
                 "package": DEFAULT_PROVIDER_PACKAGE,
-                "settings": {
+                settings_slot: {
                     "baseURL": base_url,
                     "apiKey": "local-no-key",
                 },
@@ -433,12 +436,13 @@ def sync_opencode_config(
     original = copy.deepcopy(cfg)
     has_endpoint = bool(host and port)
     base_url = f"http://{host}:{port}/v1" if has_endpoint else None
-    for _container_key, _prov_key, prov_val, entry in matches:
+    for container_key, _prov_key, prov_val, entry in matches:
         _update_alias_entry(
             prov_val,
             entry,
             alias=alias,
             base_url=base_url,
+            schema_container=container_key,
             ctx=ctx,
             model_name=model_name,
             set_base_url=has_endpoint,

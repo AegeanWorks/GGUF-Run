@@ -12,7 +12,6 @@ import platform
 import signal
 import socket
 import subprocess
-import tempfile
 import time
 from typing import Any, Optional
 import urllib.error
@@ -42,14 +41,27 @@ def default_state_path() -> Path:
 
 
 def default_log_path() -> Path:
-    return Path(tempfile.gettempdir()) / "gguf-run.server.log"
+    return default_config_dir() / "server.log"
+
+
+def _url_host(host: str) -> str:
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
 
 
 def is_port_in_use(host: str, port: int) -> bool:
     """Return True if a TCP listener is accepting connections on host:port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    family, socktype, proto, _canonname, sockaddr = infos[0]
+    with socket.socket(family, socktype, proto) as sock:
         sock.settimeout(0.4)
-        return sock.connect_ex((host, port)) == 0
+        return sock.connect_ex(sockaddr) == 0
 
 
 def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]:
@@ -57,7 +69,7 @@ def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]
 
     Returns (is_ready, status_text).
     """
-    url = f"http://{host}:{port}/health"
+    url = f"http://{_url_host(host)}:{port}/health"
     req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -116,6 +128,20 @@ def _is_pid_running(pid: int, *, require_llama_server: bool = False) -> bool:
                 return "llama-server" in cmd
             except OSError:
                 return False
+        try:
+            proc = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        cmd = (proc.stdout or "").strip().lower()
+        return "llama-server" in cmd
     return True
 
 
@@ -142,6 +168,24 @@ def _terminate_pid(pid: int) -> None:
         return
 
 
+def _wait_pid_exit(pid: int, timeout: float = 4.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_pid_running(pid, require_llama_server=False):
+            return True
+        time.sleep(0.15)
+    return not _is_pid_running(pid, require_llama_server=False)
+
+
+def _force_kill_pid(pid: int) -> None:
+    if pid <= 0 or platform.system().lower() == "windows":
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return
+
+
 def stop_server(
     host: str = "127.0.0.1",
     port: int = 8080,
@@ -151,6 +195,7 @@ def stop_server(
     """Stop the tracked llama-server (and optionally any stray llama-server processes)."""
     target_state = state_path or default_state_path()
     stopped: list[int] = []
+    stop_unconfirmed = False
     state = _load_state(target_state)
     ports_to_wait: set[tuple[str, int]] = {(host, port)}
     if state:
@@ -167,6 +212,11 @@ def stop_server(
         if isinstance(pid, int) and not isinstance(pid, bool):
             if _is_pid_running(pid, require_llama_server=True):
                 _terminate_pid(pid)
+                if platform.system().lower() != "windows":
+                    if not _wait_pid_exit(pid, timeout=4.0):
+                        _force_kill_pid(pid)
+                        if not _wait_pid_exit(pid, timeout=2.0):
+                            stop_unconfirmed = True
                 stopped.append(pid)
 
     if stop_all_llama_servers:
@@ -197,15 +247,22 @@ def stop_server(
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
-    # Wait briefly for port(s) to clear
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and any(is_port_in_use(h, p) for h, p in ports_to_wait):
         time.sleep(0.2)
-
-    try:
-        target_state.unlink(missing_ok=True)
-    except OSError:
-        pass
+    still_listening = any(is_port_in_use(h, p) for h, p in ports_to_wait)
+    tracked_pid = state.get("pid") if state else None
+    tracked_alive = stop_unconfirmed or (
+        isinstance(tracked_pid, int)
+        and not isinstance(tracked_pid, bool)
+        and tracked_pid not in stopped
+        and _is_pid_running(tracked_pid, require_llama_server=True)
+    )
+    if not still_listening and not tracked_alive:
+        try:
+            target_state.unlink(missing_ok=True)
+        except OSError:
+            pass
     return stopped
 
 
@@ -319,6 +376,15 @@ def start_server(
     if flash_attn:
         argv.extend(["--flash-attn", "on"])
     if extra_args:
+        reserved = {"-m", "--model", "-c", "--ctx-size", "-ngl", "--n-gpu-layers", "--alias", "-a", "--host", "--port", "--flash-attn", "-fa"}
+        for token in extra_args:
+            flag = token.split("=", 1)[0].strip()
+            if flag in reserved:
+                raise ValueError(
+                    f"Extra server arg '{flag}' conflicts with a managed option. "
+                    "Why: managed flags (model, ctx, gpu layers, alias, host, port) are set by GGUF-Run. "
+                    "Fix: remove the conflicting flag from Settings/--server-arg or change the corresponding GGUF-Run setting."
+                )
         argv.extend(extra_args)
 
     popen_kwargs: dict[str, Any] = {
