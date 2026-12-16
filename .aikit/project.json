@@ -23,7 +23,7 @@
     "local-llm",
     "cli"
   ],
-  "ui_checked_at": "2026-12-15",
+  "ui_checked_at": "2026-12-16",
   "ui_evidence": [
     "gguf_run/client_sync.py",
     "gguf_run/settings_menu.py"
