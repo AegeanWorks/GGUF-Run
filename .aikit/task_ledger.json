@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797417645.17646,
-    "completed_head": "216e42611adb8d4ca68c5b27b4024df1c809316e",
-    "completed_tree": "7f2b7ec49d866a3caa55cce1909e2ea30ab9f7bb",
+    "completed_at": 1797419577.27259,
+    "completed_head": "60ece50d3d837ae8d27fecf749322a968c7d4080",
+    "completed_tree": "392eaa8f82511830c229ade65c5f7058f83b6538",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797424843.12536,
+    "lease_until": 1797426773.24462,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T18",
-    "updated_at": 1797417643.12536,
+    "task_id": "T19",
+    "updated_at": 1797419573.24462,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (46 tests in 0.8s); queue-based thread-safe GUI UI dispatch replacing cross-thread Tk calls",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T12",
-      "timestamp": 1797410218.71228,
-      "timestamp_str": "2026-12-16 11:36:58",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T12' completed successfully.",
-      "head": "4121a669d09be67c7e78898672954ed7f46f5e6f",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T12",
-      "timestamp": 1797410235.20415,
-      "timestamp_str": "2026-12-16 11:37:15"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply GUI UX audit P1/P2 fixes: first-run scan early return, cancel launch via Stop, Settings bridge uses typed host/port/alias, multi-folder picker merge, non-modal settings/log viewer Escape focus, inline GPU layers validation, contrast and stop-all default",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Fixes broken first-run flicker, adds launch cancellation, prevents config field/UI mismatch and multi-folder data loss, improves keyboard accessibility and validation",
-        "mitigation": "46 tests pass; 6/6 gates pass",
-        "risks": "contract: none; dependency: none; concurrency: cancel_launch flag read by launch worker; state: none",
-        "why": "Work on findings from free-model GUI UX and design audit subagent"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "a1e20514a950eb9c61d72fd9b6c89b0f4146a832c6de1d2a96702c17a4af01a1",
-      "status": "in_progress",
-      "task_id": "T13",
-      "timestamp": 1797411078.03555,
-      "timestamp_str": "2026-12-16 11:51:18",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -408,6 +349,65 @@
       "task_id": "T18",
       "timestamp": 1797417645.17646,
       "timestamp_str": "2026-12-16 13:40:45"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Apply final audit polish: warn on missing models dirs, reject --gui with conflicting commands, flag untracked responder in status, GUI non-loopback bind confirmation, add CLI fallback/EOF tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Clearer CLI diagnostics, avoids silent GUI flag overrides, surfaces untracked services on port, confirms non-loopback exposure in GUI",
+        "mitigation": "53 tests pass, 6/6 gates pass",
+        "risks": "contract: status dict gains untracked bool; dependency: none; concurrency: none; state: none",
+        "why": "Continue closing remaining P2 audit findings and test gaps"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "7f7255108262fb56a0a1475577110a984ba8b794efec315261fc62878c5be178",
+      "status": "in_progress",
+      "task_id": "T19",
+      "timestamp": 1797419572.39449,
+      "timestamp_str": "2026-12-16 14:12:52",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (53 tests in 2.2s); final audit polish and tests",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T19",
+      "timestamp": 1797419573.24462,
+      "timestamp_str": "2026-12-16 14:12:53",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T19' completed successfully.",
+      "head": "60ece50d3d837ae8d27fecf749322a968c7d4080",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T19",
+      "timestamp": 1797419577.27259,
+      "timestamp_str": "2026-12-16 14:12:57"
     }
   ],
   "version": 1
