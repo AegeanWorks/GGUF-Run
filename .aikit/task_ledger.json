@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797399106.04187,
+    "completed_head": "4d381413bf775c45134578e08d5f8ae4484d699f",
+    "completed_tree": "257be637182b03004abfa666ecaf45532f7a7c10",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797406264.70348,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T10",
     "updated_at": 1797399064.70348,
     "workspaces": [
@@ -17,30 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "description": "[1/3] Add interactive settings menu ('s' / --settings) with persistent hf_lookup toggle and HF cache clear, add unit tests + README docs, pass AIKit gates, and publish gguf-run publicly",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Users can configure models folder, llama-server path, default context, host/port, alias, OpenCode sync, and Hugging Face lookup/cache right inside the CLI without hand-editing JSON",
-        "mitigation": "Backward-compatible AppConfig.from_dict default hf_lookup=True; atomic UTF-8 JSON saves; full unittest coverage of settings menu actions",
-        "risks": "Contract: AppConfig adds hf_lookup field; Dependency: none; Concurrency: none; State: config.json & hf_cache.json edits",
-        "why": "User requested a dedicated settings menu in gguf-run before public release"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "ff2bafea5c168fc6ce7645fcc87f5166b428037c47fa5769785276498c5235dd",
-      "status": "in_progress",
-      "task_id": "T4",
-      "timestamp": 1797363058.78941,
-      "timestamp_str": "2026-12-15 22:30:58",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "antigravity:1ca9357d",
       "checklists": "passed",
@@ -412,6 +391,27 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "ignore_reason": "Pre-existing untracked ledger archive, not part of T10",
+        "ignored": [
+          ".aikit/task_ledger_archive.jsonl"
+        ],
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T10' completed successfully.",
+      "head": "4d381413bf775c45134578e08d5f8ae4484d699f",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T10",
+      "timestamp": 1797399106.04187,
+      "timestamp_str": "2026-12-16 08:31:46"
     }
   ],
   "version": 1
