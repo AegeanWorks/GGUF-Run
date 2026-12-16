@@ -67,6 +67,36 @@ class TestGgufMeta(unittest.TestCase):
         self.assertEqual(meta.effective_head_dim_k, 128)
         self.assertEqual(meta.effective_head_dim_v, 128)
 
+    def test_large_tokenizer_array_before_model_keys_keeps_metadata(self) -> None:
+        tokens = b"".join(_pack_gguf_str("t") for _ in range(5000))
+        tokens_array = struct.pack("<IQ", 8, 5000) + tokens
+        payload = build_synthetic_gguf([
+            ("tokenizer.ggml.tokens", 9, tokens_array),
+            ("general.architecture", 8, _pack_gguf_str("qwen2")),
+            ("general.name", 8, _pack_gguf_str("Real Model")),
+            ("qwen2.block_count", 4, struct.pack("<I", 28)),
+        ])
+        gguf_path = self.tmp_dir / "big-tokenizer.gguf"
+        gguf_path.write_bytes(payload)
+        meta = read_gguf_metadata(gguf_path)
+        self.assertTrue(meta.header_parsed)
+        self.assertEqual(meta.architecture, "qwen2")
+        self.assertEqual(meta.display_name, "Real Model")
+        self.assertEqual(meta.block_count, 28)
+
+    def test_truncated_kv_salvages_parsed_metadata(self) -> None:
+        good = build_synthetic_gguf([
+            ("general.architecture", 8, _pack_gguf_str("llama")),
+            ("general.name", 8, _pack_gguf_str("Partial Model")),
+            ("llama.block_count", 4, struct.pack("<I", 32)),
+        ])
+        truncated = good[:-2]
+        gguf_path = self.tmp_dir / "truncated.gguf"
+        gguf_path.write_bytes(truncated)
+        meta = read_gguf_metadata(gguf_path)
+        self.assertEqual(meta.architecture, "llama")
+        self.assertEqual(meta.display_name, "Partial Model")
+
     def test_falls_back_cleanly_on_non_gguf_file(self) -> None:
         bad = self.tmp_dir / "my-model-IQ4_NL.gguf"
         bad.write_bytes(b"NOT_GGUF_DATA_AT_ALL_1234567890")

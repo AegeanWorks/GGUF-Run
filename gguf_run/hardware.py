@@ -27,6 +27,8 @@ _LIST_DEVICES_RE = re.compile(
     r"^\s*[^\s:]+:\s*(.+?)\s*\(\s*(\d+)\s*MiB\s*,\s*(\d+)\s*MiB\s+free\)",
     re.MULTILINE,
 )
+def _to_gb(value: float, unit: str) -> float:
+    return value / 1024.0 if unit.lower() == "mib" else value
 
 
 def parse_llama_list_devices(output: str) -> Optional[tuple[str, float, float]]:
@@ -36,6 +38,23 @@ def parse_llama_list_devices(output: str) -> Optional[tuple[str, float, float]]:
         name = match.group(1).strip()
         total_gb = round(int(match.group(2)) / 1024.0, 2)
         free_gb = round(int(match.group(3)) / 1024.0, 2)
+        if best is None or total_gb > best[1]:
+            best = (name, total_gb, free_gb)
+    if best is not None:
+        return best
+    for line in output.splitlines():
+        if "free" not in line.lower() and "mib" not in line.lower() and "gib" not in line.lower():
+            continue
+        m = re.search(
+            r"([^\s:]+)\s*:\s*(.+?)\s*(?:total\s*)?(\d+(?:\.\d+)?)\s*(MiB|GiB|GB)\s*[,;]?\s*(?:free\s*)?(\d+(?:\.\d+)?)\s*(MiB|GiB|GB)",
+            line,
+            re.IGNORECASE,
+        )
+        if not m:
+            continue
+        name = m.group(2).strip()
+        total_gb = round(_to_gb(float(m.group(3)), m.group(4)), 2)
+        free_gb = round(_to_gb(float(m.group(5)), m.group(6)), 2)
         if best is None or total_gb > best[1]:
             best = (name, total_gb, free_gb)
     return best

@@ -53,6 +53,16 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
                     time.sleep(0.05 * (attempt + 1))
         if last_err is not None:
             raise last_err
+        if hasattr(os, "O_DIRECTORY"):
+            try:
+                dir_fd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+            except OSError:
+                dir_fd = -1
+            if dir_fd >= 0:
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
     except OSError:
         try:
             tmp_path.unlink(missing_ok=True)

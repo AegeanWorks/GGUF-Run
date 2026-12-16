@@ -20,13 +20,14 @@ Zero-friction launcher for `llama-server` with a fast native dark-mode desktop G
 ```bash
 python -m unittest discover -s tests
 ```
+Run this from the `gguf-run` project root.
 
 ### How It Works
 
 1. **First-run Setup Wizard & Main Menu**: On first launch (or with `--setup`), a 4-step wizard sets your models folder (with native folder browse `b`), `llama-server` binary, default context, and Hugging Face lookup preference. On every run after that, the Main Menu lets you launch/switch models, quick-launch your last model, check/stop the server, or open Settings (`--settings`).
 2. **Offline GGUF header inspection & model type classification**: Reads each GGUF v2/v3 file's binary header in ~1 ms (layer count, KV heads, head dimensions, sliding window, quantization) to compute exact KV-cache + weights + runtime overhead VRAM, classifies each model's role (`chat`, `code`, `vision`, `reason`, `embed`, `image`, `audio`), and optionally enriches metadata from the Hugging Face Hub API with local caching (`~/.config/gguf-run/hf_cache.json`, pass `--no-hf` to run strictly offline).
 3. **Live hardware fit table**: Detects free RAM and GPU VRAM (`llama-server --list-devices`, `nvidia-smi`, Windows GPU counters, or Apple Silicon unified memory) and labels each model (`fits in VRAM`, `needs VRAM freed`, `partial GPU`, `CPU/RAM only`, `may not fit`) with its recommended `-ngl` and max fitting context. In the desktop GUI, models appear immediately while hardware detection runs in parallel; GGUF headers are cached by path/mtime/size and read in parallel.
-4. **Launch & verify**: Stops any previous `llama-server` only *after* you confirm, starts detached, waits for `/health`, prints your OpenAI-compatible API (`http://127.0.0.1:8080/v1`) and Web UI URL, and optionally syncs `~/.config/opencode/opencode.json` if present.
+4. **Launch & verify**: Stops any previous tracked `llama-server` (the desktop GUI asks for confirmation first), starts detached, waits for `/health`, prints your OpenAI-compatible API (`http://127.0.0.1:8080/v1`) and Web UI URL, and optionally syncs `~/.config/opencode/opencode.json` if present.
 5. **Desktop GUI workflow**: DPI-aware dark theme with sortable/filterable model table (including `audio`/`embed` pills and debounced search), model details inspector (path, KV cache breakdown, fit limits, HF repo), live server log viewer, copy API URL / copy or reveal model path, context preset buttons, GPU layers override (`Auto` or integer), Flash Attention toggle, extra `llama-server` arguments in Settings, and color-coded status feedback. Keyboard shortcuts: `F5`/`Ctrl+R` refresh, `Ctrl+F` search (`Esc` clears), `Enter` or double-click launches the selected model; Settings closes with `Esc` and saves with `Ctrl+S`.
 
 ### OpenCode / T3 Bridge Details
@@ -44,7 +45,14 @@ python -m gguf_run --setup-opencode --ctx 32k                # Install 1-click O
 python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
 python -m gguf_run --status                                  # Check running server & /health
 python -m gguf_run --stop                                    # Stop running llama-server
+python -m gguf_run --stop --stop-all                         # Stop all llama-server processes
+python -m gguf_run --gui                                     # Open desktop GUI
+python -m gguf_run --cli                                     # Use terminal TUI instead of GUI
 ```
+
+Additional options: `--no-hf` (offline mode), `--no-sync` (skip OpenCode sync), `--no-wait` (return before `/health` is ready), `--open-ui` (open Web UI after launch), `--flash-attn`, `--gpu-layers`, `--host`, `--port`, `--alias`, `--config`, `--save-dir` (persist `--models-dir`), `--server-arg` (repeatable extra `llama-server` args), and `--version`.
+
+`demo.py --scripted` runs the scripted AI-compat drive and `inventory.py` prints the AI-compat control list.
 
 ### 🛠️ AIKit Commands (run from the AIKit folder)
 | Role | Command |

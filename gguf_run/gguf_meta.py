@@ -12,7 +12,6 @@ GGUF_MAGIC = b"GGUF"
 MAX_KV_SCAN = 2048
 MAX_STRING_BYTES = 1024 * 1024  # 1 MiB safety cap for single string values
 MAX_ARRAY_SKIP_STRING_COUNT = 2_000_000
-EARLY_STOP_STRING_ARRAY_COUNT = 4096
 
 # GGUF value type tags (ggml / llama.cpp spec)
 _TYPE_UINT8 = 0
@@ -148,9 +147,9 @@ def classify_model_type(
     arch = (architecture or "").strip().lower()
     if any(tok in arch for tok in ("flux", "sd3", "sdxl", "diffusion", "qwen_image")):
         return "image"
-    if any(tok in arch for tok in ("vl", "llava", "clip", "siglip", "pixtral", "vision")):
+    if re.search(r"(^|[-_\s.])(vl|vlm|vision|llava|clip|siglip|pixtral|multimodal)($|[-_\s.0-9])", arch):
         return "vision"
-    if any(tok in arch for tok in ("bert", "nomic", "bge", "e5", "embed")):
+    if any(tok in arch for tok in ("bert", "nomic", "bge", "embed")) or re.fullmatch(r"e5", arch):
         return "embed"
     if any(tok in arch for tok in ("whisper", "kokoro", "musicgen", "bark", "tts", "audio")):
         return "audio"
@@ -231,15 +230,27 @@ def _read_u32(stream: BinaryIO) -> int:
     return struct.unpack("<I", _read_exact(stream, 4))[0]
 
 
+def _bounded_seek(stream: BinaryIO, offset: int) -> None:
+    if offset < 0:
+        raise ValueError("Negative GGUF seek offset")
+    pos = stream.tell()
+    stream.seek(0, 2)
+    end = stream.tell()
+    stream.seek(pos)
+    if pos + offset > end:
+        raise EOFError("GGUF value extends past end of file")
+    stream.seek(offset, 1)
+
+
 def _read_string(stream: BinaryIO, *, keep: bool) -> Optional[str]:
     length = _read_u64(stream)
     if length > MAX_STRING_BYTES:
         if keep:
-            raise ValueError(f"GGUF string too large: {length} bytes")
-        stream.seek(length, 1)
+            return None
+        _bounded_seek(stream, length)
         return None
     if not keep:
-        stream.seek(length, 1)
+        _bounded_seek(stream, length)
         return None
     raw = _read_exact(stream, length)
     return raw.decode("utf-8", errors="replace")
@@ -250,7 +261,7 @@ def _skip_value(stream: BinaryIO, value_type: int, _depth: int = 0) -> None:
         raise ValueError("GGUF nested array depth exceeded")
     if value_type in _SCALAR_STRUCTS:
         _, size = _SCALAR_STRUCTS[value_type]
-        stream.seek(size, 1)
+        _bounded_seek(stream, size)
         return
     if value_type == _TYPE_STRING:
         _read_string(stream, keep=False)
@@ -262,13 +273,11 @@ def _skip_value(stream: BinaryIO, value_type: int, _depth: int = 0) -> None:
             if count > MAX_ARRAY_SKIP_STRING_COUNT * 8:
                 raise ValueError(f"GGUF scalar array too large: {count}")
             _, size = _SCALAR_STRUCTS[elem_type]
-            stream.seek(size * count, 1)
+            _bounded_seek(stream, size * count)
             return
         if elem_type == _TYPE_STRING:
             if count > MAX_ARRAY_SKIP_STRING_COUNT:
                 raise ValueError(f"GGUF string array too large: {count}")
-            if count >= EARLY_STOP_STRING_ARRAY_COUNT:
-                raise _StopHeaderScan()
             for _ in range(count):
                 _read_string(stream, keep=False)
             return
@@ -315,10 +324,6 @@ def _as_int(value: Any) -> Optional[int]:
     return None
 
 
-class _StopHeaderScan(Exception):
-    """Raised when hitting huge tokenizer string arrays after architecture keys."""
-
-
 def read_gguf_metadata(path: Path) -> GgufMetadata:
     """Read GGUF header metadata with safe fallback to filename/size heuristics."""
     file_size = path.stat().st_size if path.exists() else 0
@@ -347,17 +352,18 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
             kv_count = _read_u64(stream)
             limit = min(kv_count, MAX_KV_SCAN)
             for _ in range(limit):
-                key = _read_string(stream, keep=True)
-                value_type = _read_u32(stream)
                 try:
+                    key = _read_string(stream, keep=True)
+                    value_type = _read_u32(stream)
                     if key is not None and _is_wanted_key(key):
                         kv[key] = _read_value(stream, value_type)
                     else:
                         _skip_value(stream, value_type)
-                except _StopHeaderScan:
+                except (EOFError, ValueError, struct.error):
                     break
     except (OSError, EOFError, ValueError, struct.error):
-        return fallback
+        if not kv:
+            return fallback
 
     arch = kv.get("general.architecture")
     arch_str = arch if isinstance(arch, str) and arch else None
@@ -368,6 +374,12 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
             val = _as_int(kv.get(f"{prefix}{suffix}"))
             if val is not None:
                 return val
+            for key, val in kv.items():
+                if key.startswith(prefix) and key.endswith(f".{suffix}"):
+                    parsed = _as_int(val)
+                    if parsed is not None:
+                        return parsed
+            return None
         for key, val in kv.items():
             if key.endswith(f".{suffix}"):
                 parsed = _as_int(val)

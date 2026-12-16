@@ -65,10 +65,13 @@ def _max_context_for_budget(
     available_for_kv = budget_gb - meta.file_size_gb - BASE_RUNTIME_OVERHEAD_GB
     if available_for_kv <= 0.0:
         return None
-    kv_per_1k, _ = estimate_kv_cache_gb(meta, 1024, kv_bytes_per_elem=kv_bytes_per_elem)
-    if kv_per_1k <= 0.0:
+    probe_ctx = 1024
+    if meta.sliding_window and meta.sliding_window > 0:
+        probe_ctx = min(probe_ctx, meta.sliding_window)
+    kv_probe, _ = estimate_kv_cache_gb(meta, probe_ctx, kv_bytes_per_elem=kv_bytes_per_elem)
+    if kv_probe <= 0.0:
         return meta.context_length
-    raw_tokens = int((available_for_kv / kv_per_1k) * 1024)
+    raw_tokens = int((available_for_kv / kv_probe) * probe_ctx)
     if meta.context_length:
         raw_tokens = min(raw_tokens, meta.context_length)
     # Snap down to a clean multiple of 512 (or 1024 for >=2048)

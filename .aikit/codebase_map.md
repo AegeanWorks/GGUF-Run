@@ -7,10 +7,10 @@
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `24`
-- **Total Classes**: `18`
-- **Total Top-Level Functions**: `128`
-- **Total Class Methods**: `61`
-- **Total Source Lines**: `7427`
+- **Total Classes**: `17`
+- **Total Top-Level Functions**: `130`
+- **Total Class Methods**: `63`
+- **Total Source Lines**: `7501`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -94,7 +94,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `152` lines
+**Size**: `162` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -131,7 +131,7 @@
 ### [`gguf_run/fit.py`](gguf_run/fit.py)
 > *VRAM and RAM fit estimation for GGUF models using exact KV-cache math.*
 
-**Size**: `178` lines
+**Size**: `181` lines
 
 **Classes:**
 - `class FitEstimate` - *Memory footprint and hardware fit verdict for a GGUF model at a target context.*
@@ -146,14 +146,13 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `419` lines
+**Size**: `431` lines
 
 **Classes:**
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
   - Property `.file_size_gb`
   - Property `.effective_head_dim_k`
   - Property `.effective_head_dim_v`
-- `class _StopHeaderScan` - *Raised when hitting huge tokenizer string arrays after architecture keys.*
 
 **Functions:**
 - `def extract_hf_repo_id(url)` - *Extract 'owner/repo' from a Hugging Face URL if present.*
@@ -161,6 +160,7 @@
 - `def _read_exact(stream, size)`
 - `def _read_u64(stream)`
 - `def _read_u32(stream)`
+- `def _bounded_seek(stream, offset)`
 - `def _read_string(stream, *, keep)`
 - `def _skip_value(stream, value_type, _depth)`
 - `def _read_value(stream, value_type)`
@@ -196,12 +196,13 @@
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `249` lines
+**Size**: `268` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
 
 **Functions:**
+- `def _to_gb(value, unit)`
 - `def parse_llama_list_devices(output)` - *Parse `llama-server --list-devices` output and return the largest GPU.*
 - `def _run_capture(argv, timeout)`
 - `def _detect_ram_windows()` - *Read total and available physical RAM via Win32 GlobalMemoryStatusEx (<0.1ms).*
@@ -367,12 +368,14 @@
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `80` lines
+**Size**: `110` lines
 
 **Classes:**
 - `class TestGgufMeta`
   - Method `.setUp()`
   - Method `.test_parses_v3_header_and_skips_arrays()`
+  - Method `.test_large_tokenizer_array_before_model_keys_keeps_metadata()`
+  - Method `.test_truncated_kv_salvages_parsed_metadata()`
   - Method `.test_falls_back_cleanly_on_non_gguf_file()`
 
 **Functions:**
