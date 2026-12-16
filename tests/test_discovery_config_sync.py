@@ -152,6 +152,7 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         cfg = AppConfig(
             models_dirs=(str(self.tmp_dir),),
             extra_server_args=("--parallel", "2"),
+            flash_attn=True,
             window_geometry="1180x760+10+20",
         )
         save_config(cfg, path=cfg_path)
@@ -161,9 +162,13 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         self.assertEqual(raw["extra_server_args"], ["--parallel", "2"])
         self.assertEqual(raw["window_geometry"], "1180x760+10+20")
+        self.assertTrue(raw["flash_attn"])
         raw["window_geometry"] = "not-a-geometry"
+        raw["flash_attn"] = "yes"
         cfg_path.write_text(json.dumps(raw), encoding="utf-8")
-        self.assertIsNone(load_config(path=cfg_path).window_geometry)
+        reloaded = load_config(path=cfg_path)
+        self.assertIsNone(reloaded.window_geometry)
+        self.assertFalse(reloaded.flash_attn)
 
     def test_opencode_sync_supports_jsonc_and_singular_provider_schema(self) -> None:
         oc_path = self.tmp_dir / "jsonc_opencode.json"

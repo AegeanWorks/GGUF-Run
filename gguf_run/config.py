@@ -86,6 +86,7 @@ class AppConfig:
     hf_lookup: bool = True
     setup_complete: bool = False
     extra_server_args: tuple[str, ...] = field(default_factory=tuple)
+    flash_attn: bool = False
     window_geometry: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -117,6 +118,7 @@ class AppConfig:
         sync_oc = raw.get("sync_opencode")
         hf_lookup = raw.get("hf_lookup")
         setup_done = raw.get("setup_complete")
+        flash_attn = raw.get("flash_attn")
         extra_raw = raw.get("extra_server_args")
         extra_args: list[str] = []
         if isinstance(extra_raw, list):
@@ -137,6 +139,7 @@ class AppConfig:
             hf_lookup=hf_lookup if isinstance(hf_lookup, bool) else True,
             setup_complete=setup_done if isinstance(setup_done, bool) else bool(dirs),
             extra_server_args=tuple(extra_args),
+            flash_attn=flash_attn if isinstance(flash_attn, bool) else False,
             window_geometry=geom if isinstance(geom, str) and _GEOMETRY_RE.match(geom) else None,
         )
 

@@ -733,7 +733,7 @@ def launch_gui(
     options_row = tk.Frame(dock, bg=BG_CARD)
     options_row.pack(fill="x", pady=(6, 0))
     ctx_var = tk.StringVar(value=format_ctx_short(cfg.default_ctx))
-    flash_var = tk.BooleanVar(value=False)
+    flash_var = tk.BooleanVar(value=bool(cfg.flash_attn))
     gpu_var = tk.StringVar(value="Auto")
 
     tk.Label(options_row, text="Context", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 4))
@@ -1651,6 +1651,7 @@ def launch_gui(
                         latest_cfg,
                         default_ctx=ctx,
                         last_model=str(meta.path),
+                        flash_attn=use_fa,
                         setup_complete=True,
                     )
                     save_warn = ""

@@ -138,7 +138,7 @@ def _detect_ram_macos() -> tuple[float, float]:
         page_match = re.search(r"page size of (\d+) bytes", vm_out)
         page_size = int(page_match.group(1)) if page_match else 4096
         free_pages = 0
-        for label in ("Pages free", "Pages inactive", "Pages speculative"):
+        for label in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
             m = re.search(rf"{label}:\s+(\d+)\.", vm_out)
             if m:
                 free_pages += int(m.group(1))
@@ -189,24 +189,6 @@ def _detect_vram_rocm_smi() -> Optional[tuple[str, float, float]]:
                 if best is None or total_gb > best[1]:
                     best = ("AMD ROCm GPU", total_gb, free_gb)
     return best
-
-
-def _detect_vram_windows_perf(total_vram_gb: float) -> Optional[float]:
-    """Query live dedicated GPU usage via Windows performance counters."""
-    ps_cmd = (
-        "$mem = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; "
-        "if ($mem) { ($mem | Measure-Object -Property DedicatedUsage -Maximum).Maximum }"
-    )
-    out = _run_capture(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=5.0)
-    if not out:
-        return None
-    for line in out.splitlines():
-        s = line.strip()
-        if s.isdigit():
-            used_gb = int(s) / (1024.0 ** 3)
-            if total_vram_gb > 0:
-                return round(max(0.0, total_vram_gb - used_gb), 2)
-    return None
 
 
 def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:

@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `24`
 - **Total Classes**: `18`
-- **Total Top-Level Functions**: `132`
+- **Total Top-Level Functions**: `131`
 - **Total Class Methods**: `69`
-- **Total Source Lines**: `7636`
+- **Total Source Lines**: `7627`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -94,7 +94,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `162` lines
+**Size**: `165` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -174,7 +174,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2123` lines
+**Size**: `2124` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -200,7 +200,7 @@
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `268` lines
+**Size**: `250` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
@@ -214,7 +214,6 @@
 - `def _detect_ram_macos()`
 - `def _detect_vram_nvidia_smi()`
 - `def _detect_vram_rocm_smi()` - *Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi.*
-- `def _detect_vram_windows_perf(total_vram_gb)` - *Query live dedicated GPU usage via Windows performance counters.*
 - `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
 
 ---
@@ -339,7 +338,7 @@
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `293` lines
+**Size**: `298` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
