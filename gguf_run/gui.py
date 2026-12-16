@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import platform
+import queue
 import shlex
 import subprocess
 import threading
@@ -344,6 +345,8 @@ def launch_gui(
         "link_running": False,
         "status_refresh_running": False,
         "status_seq": 0,
+        "ui_queue": queue.Queue(),
+        "ui_poll_id": None,
         "server_status": {"running": False, "ready": False, "health": "unreachable"},
         "last_log_path": str(default_log_path()),
         "search_after_id": None,
@@ -370,12 +373,23 @@ def launch_gui(
             pass
 
     def _ui_call(fn: Callable[[], Any]) -> None:
-        if not _alive():
+        if state["closing"]:
             return
+        state["ui_queue"].put(fn)
+
+    def _drain_ui_queue() -> None:
+        if state["closing"] or not _alive():
+            return
+        while True:
+            try:
+                fn = state["ui_queue"].get_nowait()
+            except queue.Empty:
+                break
+            _safe(fn)
         try:
-            root.after(0, lambda f=fn: _safe(f))
+            state["ui_poll_id"] = root.after(30, _drain_ui_queue)
         except tk.TclError:
-            pass
+            state["ui_poll_id"] = None
 
     def _widget_alive(widget: Any) -> bool:
         try:
@@ -1927,7 +1941,7 @@ def launch_gui(
                 state["cfg"] = new_cfg
         except tk.TclError:
             pass
-        for key in ("status_poll_id", "search_after_id", "log_after_id"):
+        for key in ("status_poll_id", "search_after_id", "log_after_id", "ui_poll_id"):
             aid = state.get(key)
             if aid is not None:
                 try:
@@ -1975,6 +1989,10 @@ def launch_gui(
         _start_background_scan()
         try:
             state["status_poll_id"] = root.after(2500, _poll_status_tick)
+        except tk.TclError:
+            pass
+        try:
+            state["ui_poll_id"] = root.after(30, _drain_ui_queue)
         except tk.TclError:
             pass
         try:
