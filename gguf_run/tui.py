@@ -74,13 +74,12 @@ def clear_screen() -> None:
     """Clear the terminal buffer and move cursor home when running in an interactive TTY."""
     if not is_tty():
         return
-    if platform.system().lower() == "windows":
+    if platform.system().lower() == "windows" and not _enable_windows_vt():
         try:
             subprocess.run(["cmd", "/c", "cls"], timeout=2.0, check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
-        if not _enable_windows_vt():
-            return
+        return
     sys.stdout.write("\x1b[3J\x1b[2J\x1b[H")
     sys.stdout.flush()
 

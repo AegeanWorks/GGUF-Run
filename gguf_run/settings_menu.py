@@ -91,7 +91,11 @@ def run_first_run_setup(
         if ans.isdigit() and 1 <= int(ans) <= len(suggestions):
             chosen_dirs = (str(suggestions[int(ans) - 1].resolve()),)
             break
-        candidate = Path(ans.strip('"').strip("'")).expanduser()
+        cleaned_path = ans.strip('"').strip("'")
+        if not cleaned_path:
+            print("  Folder path cannot be empty.")
+            continue
+        candidate = Path(cleaned_path).expanduser()
         if candidate.is_dir():
             chosen_dirs = (str(candidate.resolve()),)
             break
@@ -176,6 +180,21 @@ def run_first_run_setup(
     )
     save_config(updated, path=eff_config_path)
     return updated
+
+
+def _is_valid_ipv6(host: str) -> bool:
+    import ipaddress
+
+    try:
+        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
+    except ValueError:
+        return False
+
+
+def _is_valid_hostname(host: str) -> bool:
+    if not host or any(ch.isspace() for ch in host):
+        return False
+    return all(ch.isalnum() or ch in ".-_" for ch in host)
 
 
 def prompt_main_menu_action(
@@ -366,7 +385,11 @@ def run_settings_menu(
                 continue
             add_mode = raw.startswith("+")
             path_str = raw[1:].strip() if add_mode else raw
-            candidate = Path(path_str.strip('"').strip("'")).expanduser()
+            cleaned_path = path_str.strip('"').strip("'")
+            if not cleaned_path:
+                notice = "Folder path cannot be empty."
+                continue
+            candidate = Path(cleaned_path).expanduser()
             if not candidate.is_dir():
                 notice = f"Folder not found: {candidate}"
                 continue
@@ -425,12 +448,22 @@ def run_settings_menu(
                 continue
             new_host = current.default_host
             port_part = raw
-            if ":" in raw:
-                host_part, port_part = raw.rsplit(":", 1)
-                if host_part.strip():
-                    new_host = host_part.strip()
+            host_part_raw = ""
+            if raw.startswith("[") and "]:" in raw:
+                host_part_raw, port_part = raw[1:].split("]:", 1)
+            elif ":" in raw:
+                host_part_raw, port_part = raw.rsplit(":", 1)
+            if host_part_raw.strip():
+                new_host = host_part_raw.strip()
             if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
                 notice = f"Invalid port '{port_part}' (expected 1-65535)."
+                continue
+            if ":" in new_host:
+                if not _is_valid_ipv6(new_host):
+                    notice = f"Invalid host '{new_host}'. Use bracketed IPv6 like [::1]:8080 or a hostname/IPv4."
+                    continue
+            elif not _is_valid_hostname(new_host):
+                notice = f"Invalid host '{new_host}'."
                 continue
             current = replace(current, default_host=new_host, default_port=int(port_part))
             save_config(current, path=eff_config_path)

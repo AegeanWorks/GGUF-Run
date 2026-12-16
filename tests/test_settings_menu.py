@@ -115,6 +115,29 @@ class TestSettingsMenu(unittest.TestCase):
         self.assertFalse(cfg.setup_complete)
         self.assertFalse(cfg_path.exists())
 
+    def test_settings_menu_rejects_bare_ipv6_and_empty_folder(self) -> None:
+        cfg_path = self.tmp_dir / "v6_config.json"
+        inputs = [
+            "1", "+", "1", "", "4", "::1", "0",
+        ]
+        with (
+            patch("builtins.input", side_effect=inputs),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            updated = run_settings_menu(
+                AppConfig(),
+                config_path=cfg_path,
+                parse_ctx_fn=parse_context_value,
+            )
+        self.assertEqual(updated.default_host, "127.0.0.1")
+        self.assertEqual(updated.default_port, 8080)
+        self.assertEqual(updated.models_dirs, ())
+
+    def test_parse_context_upper_bound(self) -> None:
+        self.assertIsNotNone(parse_context_value("64k"))
+        self.assertIsNotNone(parse_context_value("4096k"))
+        self.assertIsNone(parse_context_value("999999999999999999k"))
+
     def test_main_menu_action_mapping(self) -> None:
         status = {"running": False, "ready": False, "host": "127.0.0.1", "port": 8080}
         oc = {"installed": False, "provider_key": None}

@@ -41,6 +41,9 @@ from gguf_run.tui import (
 )
 
 
+MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
+
+
 def parse_context_value(raw: str) -> Optional[int]:
     """Parse context token counts such as '16384', '16k', or '32K'."""
     text = raw.strip().lower()
@@ -53,7 +56,7 @@ def parse_context_value(raw: str) -> Optional[int]:
     if not text.isdigit():
         return None
     value = int(text) * multiplier
-    return value if value >= 512 else None
+    return value if 512 <= value <= MAX_CONTEXT_TOKENS else None
 
 
 def format_ctx(tokens: Optional[int]) -> str:
@@ -134,6 +137,9 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
             chosen = suggestions[int(answer) - 1]
         else:
             cleaned = answer.strip('"').strip("'")
+            if not cleaned:
+                print("  Folder path cannot be empty.")
+                continue
             candidate = Path(cleaned).expanduser()
             if candidate.is_dir():
                 chosen = candidate
@@ -476,6 +482,18 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             print("No tracked llama-server running (use --stop --stop-all to stop unmanaged instances).")
         return 0
 
+    if args.save_dir and not args.models_dirs:
+        print("Warning: --save-dir has no effect without --models-dir.", file=sys.stderr)
+
+    if args.as_json and not (args.list or args.status):
+        print(
+            "Error: --json requires --list or --status. "
+            "Why: only those commands produce machine-readable output. "
+            "Fix: add --list or --status, or omit --json.",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.gui and not args.cli:
         try:
             from gguf_run.gui import launch_gui
@@ -486,7 +504,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 llama_server_override=args.llama_server,
                 no_hf=args.no_hf,
             )
-        except RuntimeError as exc:
+        except Exception as exc:
             print(f"Notice: {exc}; falling back to interactive CLI.", file=sys.stderr)
             args.interactive = True
 
@@ -774,7 +792,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     return 0
                 if choice.lower() in ("0", "m", "menu", "back"):
                     break
-                if choice.startswith("/"):
+                if choice.startswith("/") and not Path(choice).expanduser().is_file():
                     filter_query = choice[1:].strip()
                     continue
                 if choice.lower() in ("s", "settings", "config"):

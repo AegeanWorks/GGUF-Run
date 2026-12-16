@@ -277,7 +277,10 @@ def launch_gui(
         cfg = replace(cfg, llama_server_path=llama_server_override)
 
     _enable_dpi_awareness()
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        raise RuntimeError(f"tkinter GUI unavailable (no display?): {exc}") from exc
     root.title(f"GGUF-Run v{__version__}")
     root.configure(bg=BG_ROOT)
     try:

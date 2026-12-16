@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `24`
 - **Total Classes**: `18`
-- **Total Top-Level Functions**: `130`
-- **Total Class Methods**: `67`
-- **Total Source Lines**: `7560`
+- **Total Top-Level Functions**: `132`
+- **Total Class Methods**: `69`
+- **Total Source Lines**: `7636`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`24` module(s))
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `953` lines
+**Size**: `971` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -174,7 +174,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2120` lines
+**Size**: `2123` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -271,11 +271,13 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `480` lines
+**Size**: `513` lines
 
 **Functions:**
 - `def _on_off(flag)`
 - `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
+- `def _is_valid_ipv6(host)`
+- `def _is_valid_hostname(host)`
 - `def prompt_main_menu_action(cfg, server_status, *, hw_lines, notice, opencode_status)` - *Clear screen, render the boxed ASCII Main Menu, and return the chosen action key.*
 - `def _print_settings(cfg, config_path, notice)`
 - `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu in-place, saving every change atomically.*
@@ -285,7 +287,7 @@
 ### [`gguf_run/tui.py`](gguf_run/tui.py)
 > *Zero-dependency terminal UI helpers: ASCII art banner, ANSI styling, and in-place redraw.*
 
-**Size**: `167` lines
+**Size**: `166` lines
 
 **Functions:**
 - `def reset_vt_cache()` - *Reset the cached Windows VT capability probe.*
@@ -451,7 +453,7 @@
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `141` lines
+**Size**: `164` lines
 
 **Classes:**
 - `class TestSettingsMenu`
@@ -459,6 +461,8 @@
   - Method `.test_settings_menu_updates_and_persists_all_options()`
   - Method `.test_first_run_setup_wizard_completes_and_saves()`
   - Method `.test_first_run_setup_eof_does_not_mark_complete()`
+  - Method `.test_settings_menu_rejects_bare_ipv6_and_empty_folder()`
+  - Method `.test_parse_context_upper_bound()`
   - Method `.test_main_menu_action_mapping()`
 
 ---
