@@ -531,6 +531,14 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 no_hf=args.no_hf,
             )
         except Exception as exc:
+            if not sys.stdin.isatty():
+                print(
+                    f"Error: GUI unavailable ({exc}) and stdin is not a TTY, so the interactive CLI cannot prompt. "
+                    "Why: --gui needs a desktop display, and the fallback needs an interactive terminal. "
+                    "Fix: run with a display, or pass --cli together with --model or --list.",
+                    file=sys.stderr,
+                )
+                return 2
             print(f"Notice: {exc}; falling back to interactive CLI.", file=sys.stderr)
             args.interactive = True
 

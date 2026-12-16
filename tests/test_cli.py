@@ -169,15 +169,13 @@ class TestCli(unittest.TestCase):
         self.assertIn("--gui cannot be combined", stderr.getvalue())
 
         with (
-            patch("gguf_run.cli.run_first_run_setup", return_value=AppConfig()),
             patch("gguf_run.gui.launch_gui", side_effect=RuntimeError("no display")),
-            patch("gguf_run.cli.detect_hardware", return_value=HardwareInfo(0.0, 0.0, 0.0, 0.0)),
-            patch("gguf_run.cli.find_llama_server", return_value=None),
+            patch("sys.stdin.isatty", return_value=False),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
             code = main(["--config", str(cfg_file), "--gui", "--no-hf"])
-        self.assertIn(code, (0, 2))
+        self.assertEqual(code, 2)
 
     def test_prompt_models_dirs_eof_keeps_config(self) -> None:
         cfg = AppConfig()
