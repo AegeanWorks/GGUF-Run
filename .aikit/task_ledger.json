@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797411611.55539,
-    "completed_head": "234c976c56a84f6c570f922a78adcfa9528b2685",
-    "completed_tree": "01100fc8e09a03a8a874c76fa6d9ca6f3c75cf16",
+    "completed_at": 1797411915.61469,
+    "completed_head": "c41ffb0d510b9b5f9d866d217b9e7dfa3e08c9e8",
+    "completed_tree": "7509f4bb968f4c0b166ad836b62140a06c9078ff",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797418808.23134,
+    "lease_until": 1797419080.87256,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T14",
-    "updated_at": 1797411608.23134,
+    "task_id": "T15",
+    "updated_at": 1797411880.87256,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "antigravity:1ca9357d",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (29 tests); fixed Windows cls screen clear, added live scan progress, /search filter, 'm' back-to-menu navigation, HF miss caching, and symmetric box widths",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T8",
-      "timestamp": 1797365446.47262,
-      "timestamp_str": "2026-12-15 23:10:46",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T8' completed successfully.",
-      "head": "d9fc13274d9a1c7d31bbe3399381fc3406f0d46f",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T8",
-      "timestamp": 1797365453.922,
-      "timestamp_str": "2026-12-15 23:10:53"
-    },
-    {
-      "agent": "antigravity:1ca9357d",
-      "description": "[1/4] Replace slow Windows PowerShell RAM/VRAM probes with instant ctypes GlobalMemoryStatusEx, build zero-dep dark-mode native desktop GUI (tkinter/ttk) with live search, clickable VRAM fit table, context presets, settings/setup modals, and 1-click OpenCode/T3 bridge",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Instant (<100ms) native desktop GUI with zero pip dependencies, instant keystroke search/filter, double-click model launch, async background scanning, and 1-click OpenCode/T3 integration while keeping full CLI parity",
-        "mitigation": "Graceful fallback to --interactive CLI when tkinter unavailable; marshal all Tk widget updates via root.after(0, ...); keep non-interactive CLI flags unchanged; cover with unit tests",
-        "risks": "Contract: default double-click switches to GUI with CLI fallback; Dependency: tkinter may be absent on headless Linux; Concurrency: background scan/launch threads updating Tk via root.after; State: config/server writes from UI threads",
-        "why": "User reported slow cmd UI startup (caused by PowerShell CIM calls) and requested a proper, ultra-fast UI"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "6fd4f5ea7fc133ef2c6cde814ff48e658b73f59b356f86fcdd5f83ab65b2e734",
-      "status": "in_progress",
-      "task_id": "T9",
-      "timestamp": 1797365565.69822,
-      "timestamp_str": "2026-12-15 23:12:45",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "antigravity:1ca9357d",
       "checklists": "passed",
@@ -412,6 +353,65 @@
       "task_id": "T14",
       "timestamp": 1797411611.55539,
       "timestamp_str": "2026-12-16 12:00:11"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Apply core-engine and docs/packaging audit fixes: bounded GGUF seeks, salvage parsed kv on truncation, skip large string arrays without aborting, arch-scoped int lookup, tighter model-type matching, sliding-window fit probe, directory fsync, flexible list-devices parser; README accuracy/options, executable launchers, pyproject 3.13 classifier; new tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Fixes lost metadata on real/truncated GGUF files, safer parsing, correct max context for sliding-window models, durable config writes, accurate docs and working Unix launchers",
+        "mitigation": "48 tests pass, 6/6 gates pass",
+        "risks": "contract: none; dependency: none; concurrency: none; state: config dir fsync",
+        "why": "Work on findings from free-model core engine and docs/packaging/architecture audit subagents"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "60a156386770b9411c4dd4b9b934885a7afb2b5e8fada80061c53dc9fc678182",
+      "status": "in_progress",
+      "task_id": "T15",
+      "timestamp": 1797411880.22805,
+      "timestamp_str": "2026-12-16 12:04:40",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (48 tests in 1.1s); applied core-engine and docs/packaging audit fixes",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T15",
+      "timestamp": 1797411880.87256,
+      "timestamp_str": "2026-12-16 12:04:40",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T15' completed successfully.",
+      "head": "c41ffb0d510b9b5f9d866d217b9e7dfa3e08c9e8",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T15",
+      "timestamp": 1797411915.61469,
+      "timestamp_str": "2026-12-16 12:05:15"
     }
   ],
   "version": 1
