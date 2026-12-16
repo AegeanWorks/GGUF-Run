@@ -6,7 +6,7 @@
 <!-- aegean:media:end -->
 
 
-Zero-friction CLI launcher for `llama-server` with GGUF auto-discovery and live VRAM fit checking. Double-click, pick a model, enter context, and launch.
+Zero-friction launcher for `llama-server` with a fast native dark-mode desktop GUI (plus terminal CLI) that auto-discovers GGUF models and checks live VRAM fit. Double-click, pick a model, enter context, and launch.
 
 ## ⚡ 30-Second Cold-Start Quick Reference
 
@@ -25,8 +25,13 @@ python -m unittest discover -s tests
 
 1. **First-run Setup Wizard & Main Menu**: On first launch (or with `--setup`), a 4-step wizard sets your models folder (with native folder browse `b`), `llama-server` binary, default context, and Hugging Face lookup preference. On every run after that, the Main Menu lets you launch/switch models, quick-launch your last model, check/stop the server, or open Settings (`--settings`).
 2. **Offline GGUF header inspection & model type classification**: Reads each GGUF v2/v3 file's binary header in ~1 ms (layer count, KV heads, head dimensions, sliding window, quantization) to compute exact KV-cache + weights + runtime overhead VRAM, classifies each model's role (`chat`, `code`, `vision`, `reason`, `embed`, `image`, `audio`), and optionally enriches metadata from the Hugging Face Hub API with local caching (`~/.config/gguf-run/hf_cache.json`, pass `--no-hf` to run strictly offline).
-3. **Live hardware fit table**: Detects free RAM and GPU VRAM (`llama-server --list-devices`, `nvidia-smi`, Windows GPU counters, or Apple Silicon unified memory) and labels each model (`fits in VRAM`, `needs VRAM freed`, `partial GPU`, `CPU/RAM only`, `may not fit`) with its recommended `-ngl` and max fitting context.
+3. **Live hardware fit table**: Detects free RAM and GPU VRAM (`llama-server --list-devices`, `nvidia-smi`, Windows GPU counters, or Apple Silicon unified memory) and labels each model (`fits in VRAM`, `needs VRAM freed`, `partial GPU`, `CPU/RAM only`, `may not fit`) with its recommended `-ngl` and max fitting context. In the desktop GUI, models appear immediately while hardware detection runs in parallel; GGUF headers are cached by path/mtime/size and read in parallel.
 4. **Launch & verify**: Stops any previous `llama-server` only *after* you confirm, starts detached, waits for `/health`, prints your OpenAI-compatible API (`http://127.0.0.1:8080/v1`) and Web UI URL, and optionally syncs `~/.config/opencode/opencode.json` if present.
+5. **Desktop GUI workflow**: DPI-aware dark theme with sortable/filterable model table (including `audio`/`embed` pills and debounced search), model details inspector (path, KV cache breakdown, fit limits, HF repo), live server log viewer, copy API URL / copy or reveal model path, context preset buttons, GPU layers override (`Auto` or integer), Flash Attention toggle, extra `llama-server` arguments in Settings, and color-coded status feedback. Keyboard shortcuts: `F5`/`Ctrl+R` refresh, `Ctrl+F` search (`Esc` clears), `Enter` or double-click launches the selected model; Settings closes with `Esc` and saves with `Ctrl+S`.
+
+### OpenCode / T3 Bridge Details
+
+The bridge adds one reusable OpenAI-compatible provider (`gguf-run` -> `http://127.0.0.1:8080/v1`, model alias `local-model`) to `~/.config/opencode/opencode.json`. Supported config shapes include both `providers` and `provider` objects as well as JSONC comments/trailing commas (a `.bak` backup is written before changes; unchanged configs are not rewritten). Duplicate alias entries are normalized together. `opencode reload` results (success, missing CLI, timeout, non-zero exit) are reported in the sync message, and status diagnostics distinguish `alias_not_found`, `invalid_json`, and `unsupported_schema`.
 
 ### Common CLI Commands
 
@@ -35,7 +40,7 @@ python -m gguf_run --list --models-dir /path/to/models       # Inspect models & 
 python -m gguf_run --list --json                             # Machine-readable fit table
 python -m gguf_run --settings                                # Open interactive settings menu
 python -m gguf_run --setup                                   # Re-run first-time setup wizard
-python -m gguf_run --setup-opencode                          # Install 1-click OpenCode/T3 local provider
+python -m gguf_run --setup-opencode --ctx 32k                # Install 1-click OpenCode/T3 provider with context
 python -m gguf_run --model qwen --ctx 32k                    # Non-interactive launch
 python -m gguf_run --status                                  # Check running server & /health
 python -m gguf_run --stop                                    # Stop running llama-server

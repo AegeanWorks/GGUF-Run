@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import os
 from pathlib import Path
+import platform
+import shlex
+import subprocess
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 import webbrowser
 
 from gguf_run import __version__
@@ -20,22 +24,45 @@ from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
 from gguf_run.hf_lookup import default_hf_cache_path, enrich_models_with_hf
-from gguf_run.server import get_server_status, start_server, stop_server
+from gguf_run.server import default_log_path, get_server_status, start_server, stop_server
 
-# Dark palette aligned with GGUF-Run brand assets
 BG_ROOT = "#0f111a"
 BG_CARD = "#171a26"
 BG_INPUT = "#212538"
 BG_SELECT = "#2e244d"
+BG_STRIPE = "#141827"
 FG_TEXT = "#f8fafc"
-FG_MUTED = "#94a3b8"
+FG_MUTED = "#b6c2d6"
+FG_DIM = "#8b96ab"
 ACCENT = "#a466f5"
 ACCENT_HOVER = "#b682fa"
+ACCENT_ACTIVE = "#7c3aed"
+ACCENT_SOFT = "#c4a0ff"
 GREEN = "#22c55e"
+GREEN_SOFT = "#86efac"
 YELLOW = "#eab308"
 CYAN = "#38bdf8"
 RED = "#f87171"
+RED_SOFT = "#fca5a5"
 BORDER = "#2a2f45"
+
+FIT_COLORS = {
+    "fits_vram": GREEN,
+    "needs_vram_freed": YELLOW,
+    "partial_offload": YELLOW,
+    "cpu_only": CYAN,
+    "may_not_fit": RED,
+    "pending": FG_MUTED,
+}
+
+
+@dataclass(frozen=True)
+class ModelRow:
+    meta: GgufMetadata
+    fit: FitEstimate
+    label: str
+    vram_text: str
+    fit_text: str
 
 
 def format_ctx_short(tokens: Optional[int]) -> str:
@@ -60,6 +87,152 @@ def parse_ctx_text(raw: str) -> Optional[int]:
     return val if val >= 512 else None
 
 
+def resolve_ctx_text(raw: str, default_ctx: int) -> int:
+    parsed = parse_ctx_text(raw)
+    return parsed if parsed is not None else default_ctx
+
+
+def parse_gpu_layers_text(raw: str) -> tuple[bool, Optional[int]]:
+    text = raw.strip().lower()
+    if not text or text == "auto":
+        return True, None
+    if not text.isdigit():
+        return False, None
+    return True, int(text)
+
+
+def parse_extra_args_text(raw: str) -> tuple[Optional[list[str]], Optional[str]]:
+    text = raw.strip()
+    if not text:
+        return [], None
+    try:
+        parts = shlex.split(text, posix=platform.system().lower() != "windows")
+    except ValueError as exc:
+        return None, str(exc)
+    cleaned: list[str] = []
+    for part in parts:
+        if len(part) >= 2 and part[0] == part[-1] and part[0] in ("'", '"'):
+            part = part[1:-1]
+        if part:
+            cleaned.append(part)
+    return cleaned, None
+
+
+def _pending_fit(meta: GgufMetadata) -> FitEstimate:
+    weights = round(meta.file_size_gb, 2)
+    return FitEstimate(
+        weights_gb=weights,
+        kv_cache_gb=0.0,
+        overhead_gb=0.0,
+        total_gb=weights,
+        status="pending",
+        status_label="checking hardware...",
+        recommended_gpu_layers=99,
+        max_fit_context=None,
+        exact_kv=False,
+    )
+
+
+def build_model_rows(
+    rows: list[tuple[GgufMetadata, FitEstimate]],
+    *,
+    query: str = "",
+    type_filter: str = "all",
+    sort_col: str = "model",
+    sort_rev: bool = False,
+    last_model: Optional[str] = None,
+) -> list[ModelRow]:
+    """Filter, sort, and label model rows without any Tk dependency."""
+    needle = query.strip().lower()
+    name_counts: dict[str, int] = {}
+    for meta, _fit in rows:
+        key = meta.display_name.lower()
+        name_counts[key] = name_counts.get(key, 0) + 1
+
+    filtered: list[tuple[GgufMetadata, FitEstimate]] = []
+    for meta, fit in rows:
+        if type_filter != "all" and (meta.model_type or "chat") != type_filter:
+            continue
+        if needle:
+            haystacks = (
+                meta.display_name.lower(),
+                str(meta.path).lower(),
+                meta.path.name.lower(),
+                (meta.model_type or "").lower(),
+                (meta.quantization or "").lower(),
+            )
+            if not any(needle in item for item in haystacks):
+                continue
+        filtered.append((meta, fit))
+
+    def _sort_key(item: tuple[GgufMetadata, FitEstimate]) -> tuple[Any, ...]:
+        meta, fit = item
+        name = meta.display_name.lower()
+        if sort_col == "type":
+            return ((meta.model_type or "").lower(), name)
+        if sort_col == "quant":
+            return ((meta.quantization or "").lower(), name)
+        if sort_col == "size":
+            return (fit.weights_gb, name)
+        if sort_col == "vram":
+            return (fit.total_gb, name)
+        if sort_col == "maxctx":
+            return (fit.max_fit_context or 0, name)
+        if sort_col == "fit":
+            return (fit.status, name)
+        return (name, meta.path.name.lower())
+
+    filtered.sort(key=_sort_key, reverse=sort_rev)
+
+    out: list[ModelRow] = []
+    for meta, fit in filtered:
+        label = meta.display_name
+        if name_counts.get(meta.display_name.lower(), 0) > 1 and meta.path.parent.name:
+            label = f"{label} ({meta.path.parent.name})"
+        if last_model and str(meta.path) == last_model:
+            label = f"* {label}"
+        vram_text = f"{'' if fit.exact_kv else '~'}{fit.total_gb:.1f} GB"
+        out.append(
+            ModelRow(
+                meta=meta,
+                fit=fit,
+                label=label,
+                vram_text=vram_text,
+                fit_text=fit.status_label,
+            )
+        )
+    return out
+
+
+def read_log_tail(path: Path, max_lines: int = 200, max_bytes: int = 65536) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+            chunk = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = chunk.splitlines()
+    return "\n".join(lines[-max_lines:])
+
+
+def _enable_dpi_awareness() -> None:
+    if platform.system().lower() != "windows":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        return
+
+
 def launch_gui(
     *,
     config_path: Optional[Path] = None,
@@ -71,6 +244,7 @@ def launch_gui(
     try:
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
+        import tkinter.font as tkfont
     except Exception as exc:
         raise RuntimeError(f"tkinter GUI unavailable: {exc}") from exc
 
@@ -80,40 +254,68 @@ def launch_gui(
     if llama_server_override:
         cfg = replace(cfg, llama_server_path=llama_server_override)
 
+    _enable_dpi_awareness()
     root = tk.Tk()
     root.title(f"GGUF-Run v{__version__}")
-    root.geometry("1120x720")
-    root.minsize(880, 560)
     root.configure(bg=BG_ROOT)
+    try:
+        dpi = max(1.0, round(root.winfo_fpixels("1i") / 96.0, 2))
+    except Exception:
+        dpi = 1.0
+    initial_geometry = cfg.window_geometry or f"{int(1180 * dpi)}x{int(760 * dpi)}"
+    root.geometry(initial_geometry)
+    root.minsize(int(960 * dpi), int(620 * dpi))
 
-    # Style configuration
+    sys_name = platform.system().lower()
+    preferred_family = "Segoe UI" if sys_name == "windows" else ("SF Pro Text" if sys_name == "darwin" else "DejaVu Sans")
+    try:
+        families = set(tkfont.families(root))
+        base_family = preferred_family if preferred_family in families else str(tkfont.nametofont("TkDefaultFont").actual("family"))
+        mono_preferred = "Consolas" if sys_name == "windows" else ("Menlo" if sys_name == "darwin" else "monospace")
+        mono_family = mono_preferred if mono_preferred in families else str(tkfont.nametofont("TkFixedFont").actual("family"))
+    except Exception:
+        base_family = preferred_family
+        mono_family = "monospace"
+
+    body_font = (base_family, 10)
+    meta_font = (base_family, 9)
+    small_font = (base_family, 8)
+    title_font = (base_family, 15, "bold")
+    brand_font = (base_family, 17, "bold")
+    button_font = (base_family, 9)
+    button_bold_font = (base_family, 9, "bold")
+    try:
+        body_linespace = tkfont.Font(root=root, font=body_font).metrics("linespace")
+    except Exception:
+        body_linespace = 19
+    row_height = max(28, int(body_linespace * 1.55))
+
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
     except tk.TclError:
         pass
-
     style.configure("TFrame", background=BG_ROOT)
     style.configure("Card.TFrame", background=BG_CARD)
-    style.configure("TLabel", background=BG_ROOT, foreground=FG_TEXT, font=("Segoe UI", 10))
-    style.configure("Card.TLabel", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 10))
-    style.configure("Muted.TLabel", background=BG_CARD, foreground=FG_MUTED, font=("Segoe UI", 9))
-    style.configure("Title.TLabel", background=BG_CARD, foreground=FG_TEXT, font=("Segoe UI", 15, "bold"))
+    style.configure("TLabel", background=BG_ROOT, foreground=FG_TEXT, font=body_font)
+    style.configure("Card.TLabel", background=BG_CARD, foreground=FG_TEXT, font=body_font)
+    style.configure("Muted.TLabel", background=BG_CARD, foreground=FG_MUTED, font=meta_font)
+    style.configure("Title.TLabel", background=BG_CARD, foreground=FG_TEXT, font=title_font)
     style.configure(
         "Treeview",
         background=BG_CARD,
         foreground=FG_TEXT,
         fieldbackground=BG_CARD,
         borderwidth=0,
-        rowheight=28,
-        font=("Segoe UI", 10),
+        rowheight=row_height,
+        font=body_font,
     )
     style.configure(
         "Treeview.Heading",
         background=BG_INPUT,
         foreground=FG_TEXT,
         relief="flat",
-        font=("Segoe UI", 9, "bold"),
+        font=(base_family, 9, "bold"),
     )
     style.map("Treeview", background=[("selected", BG_SELECT)], foreground=[("selected", FG_TEXT)])
     style.map("Treeview.Heading", background=[("active", BORDER)])
@@ -121,60 +323,176 @@ def launch_gui(
     state: dict[str, Any] = {
         "cfg": cfg,
         "hw": HardwareInfo(0.0, 0.0, 0.0, 0.0),
+        "hw_ready": False,
         "llama_path": None,
         "models": [],
-        "rows": [],  # list[(GgufMetadata, FitEstimate)]
+        "rows": [],
+        "fit_by_path": {},
         "item_to_meta": {},
         "type_filter": "all",
-        "sort_col": "name",
+        "sort_col": "model",
         "sort_rev": False,
         "busy": False,
         "scan_gen": 0,
+        "scan_inflight": False,
+        "rescan_pending": False,
+        "scan_workers_left": 0,
+        "scanning": True,
+        "hf_pending": False,
+        "settings_win": None,
+        "closing": False,
+        "link_running": False,
+        "status_refresh_running": False,
+        "server_status": {"running": False, "ready": False, "health": "unreachable"},
+        "last_log_path": str(default_log_path()),
+        "search_after_id": None,
+        "status_poll_id": None,
+        "log_window": None,
+        "log_after_id": None,
+        "log_last_content": None,
     }
 
-    def _btn(parent: tk.Widget, text: str, command: Any, *, primary: bool = False, danger: bool = False) -> tk.Button:
-        bg = ACCENT if primary else ("#7f1d1d" if danger else BG_INPUT)
-        active = ACCENT_HOVER if primary else ("#991b1b" if danger else BORDER)
-        return tk.Button(
+    def _alive() -> bool:
+        if state["closing"]:
+            return False
+        try:
+            return bool(root.winfo_exists())
+        except Exception:
+            return False
+
+    def _safe(fn: Callable[[], Any]) -> None:
+        if not _alive():
+            return
+        try:
+            fn()
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _ui_call(fn: Callable[[], Any]) -> None:
+        if not _alive():
+            return
+        try:
+            root.after(0, lambda f=fn: _safe(f))
+        except tk.TclError:
+            pass
+
+    def _widget_alive(widget: Any) -> bool:
+        try:
+            return bool(widget.winfo_exists())
+        except Exception:
+            return False
+
+    button_colors: dict[Any, tuple[str, str]] = {}
+
+    def _bind_hover(btn: tk.Button) -> None:
+        def on_enter(_event: Any) -> None:
+            if str(btn.cget("state")) != "disabled":
+                _normal, hover = button_colors.get(btn, (BG_INPUT, BG_INPUT))
+                btn.configure(bg=hover)
+
+        def on_leave(_event: Any) -> None:
+            if str(btn.cget("state")) != "disabled":
+                _normal, _hover = button_colors.get(btn, (BG_INPUT, BG_INPUT))
+                btn.configure(bg=_normal)
+
+        btn.bind("<Enter>", on_enter)
+        btn.bind("<Leave>", on_leave)
+
+    def _style_button(btn: tk.Button, bg: str, hover: str, active: str, *, fg: str = FG_TEXT) -> None:
+        button_colors[btn] = (bg, hover)
+        btn.configure(bg=bg, activebackground=active, fg=fg)
+
+    def _btn(
+        parent: tk.Widget,
+        text: str,
+        command: Any,
+        *,
+        kind: str = "secondary",
+        padx: Optional[int] = None,
+        pady: Optional[int] = None,
+        font: Any = None,
+    ) -> tk.Button:
+        kinds = {
+            "primary": (ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, "#ffffff", 16, 7, button_bold_font),
+            "secondary": (BG_INPUT, "#2b3149", BORDER, FG_TEXT, 10, 5, button_font),
+            "quiet": (BG_CARD, "#222739", BG_INPUT, FG_MUTED, 8, 4, meta_font),
+            "danger": ("#3b1717", "#5c1f1f", "#7f1d1d", RED_SOFT, 10, 5, button_font),
+            "pill": (BG_INPUT, "#2b3149", ACCENT, FG_TEXT, 8, 3, small_font),
+        }
+        bg, hover, active, fg, default_px, default_py, default_font = kinds.get(kind, kinds["secondary"])
+        btn = tk.Button(
             parent,
             text=text,
             command=command,
             bg=bg,
-            fg=FG_TEXT,
+            fg=fg,
             activebackground=active,
             activeforeground=FG_TEXT,
+            disabledforeground=FG_DIM,
             relief="flat",
             bd=0,
-            padx=12,
-            pady=6,
+            padx=default_px if padx is None else padx,
+            pady=default_py if pady is None else pady,
             cursor="hand2",
-            font=("Segoe UI", 9, "bold" if primary else "normal"),
+            font=default_font if font is None else font,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT,
+            takefocus=1,
         )
+        button_colors[btn] = (bg, hover)
+        _bind_hover(btn)
+        return btn
 
     # ---------------- Header Card ----------------
-    header = tk.Frame(root, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
+    header = tk.Frame(root, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=16, pady=10)
     header.pack(fill="x", padx=12, pady=(12, 8))
 
     header_top = tk.Frame(header, bg=BG_CARD)
     header_top.pack(fill="x")
 
-    tk.Label(header_top, text="GGUF-Run", bg=BG_CARD, fg=ACCENT, font=("Segoe UI", 16, "bold")).pack(side="left")
-    tk.Label(header_top, text=f" v{__version__}", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", pady=(4, 0))
+    tk.Label(header_top, text="GGUF-Run", bg=BG_CARD, fg=ACCENT, font=brand_font).pack(side="left")
+    tk.Label(header_top, text=f" v{__version__}", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", pady=(5, 0))
+    tk.Label(
+        header_top,
+        text="F5 Refresh  |  Ctrl+F Search  |  Enter Launch",
+        bg=BG_CARD,
+        fg=FG_DIM,
+        font=small_font,
+    ).pack(side="left", padx=(16, 0), pady=(4, 0))
 
-    server_pill = tk.Label(header_top, text="STOPPED", bg=BG_INPUT, fg=FG_MUTED, padx=10, pady=3, font=("Segoe UI", 9, "bold"))
+    server_pill = tk.Label(
+        header_top,
+        text="STOPPED",
+        bg=BG_INPUT,
+        fg=FG_MUTED,
+        padx=12,
+        pady=4,
+        font=(base_family, 9, "bold"),
+    )
     server_pill.pack(side="right", padx=(8, 0))
 
-    oc_pill_btn = _btn(header_top, "OpenCode: ...", lambda: _link_opencode())
+    oc_pill_btn = _btn(header_top, "OpenCode / T3 Bridge", lambda: _link_opencode(), kind="secondary", padx=10, pady=4)
     oc_pill_btn.pack(side="right", padx=(8, 0))
 
     hw_var = tk.StringVar(value="Detecting RAM, GPU VRAM, and llama-server...")
-    tk.Label(header, textvariable=hw_var, bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=(6, 0))
+    hw_label = tk.Label(
+        header,
+        textvariable=hw_var,
+        bg=BG_CARD,
+        fg=FG_MUTED,
+        font=meta_font,
+        anchor="w",
+        justify="left",
+    )
+    hw_label.pack(fill="x", pady=(8, 0))
+    hw_label.bind("<Configure>", lambda event: hw_label.configure(wraplength=max(200, event.width - 4)))
 
     # ---------------- Toolbar ----------------
     toolbar = tk.Frame(root, bg=BG_ROOT)
     toolbar.pack(fill="x", padx=12, pady=(0, 8))
 
-    tk.Label(toolbar, text="Search:", bg=BG_ROOT, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+    tk.Label(toolbar, text="Search", bg=BG_ROOT, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 6))
     search_var = tk.StringVar()
     search_entry = tk.Entry(
         toolbar,
@@ -183,8 +501,11 @@ def launch_gui(
         fg=FG_TEXT,
         insertbackground=FG_TEXT,
         relief="flat",
-        font=("Segoe UI", 10),
-        width=28,
+        font=body_font,
+        width=24,
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=ACCENT,
     )
     search_entry.pack(side="left", ipady=5, padx=(0, 10))
 
@@ -194,49 +515,430 @@ def launch_gui(
 
     def _set_type_filter(kind: str) -> None:
         state["type_filter"] = kind
-        for k, b in type_buttons.items():
-            b.configure(bg=ACCENT if k == kind else BG_INPUT)
+        for key, btn in type_buttons.items():
+            if key == kind:
+                _style_button(btn, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
+            else:
+                _style_button(btn, BG_INPUT, "#2b3149", BORDER, fg=FG_TEXT)
         _refresh_table()
 
-    for kind in ("all", "chat", "code", "vision", "reason", "image"):
-        lbl = kind.capitalize() if kind == "all" else kind
-        b = tk.Button(
-            type_bar,
-            text=lbl,
-            command=lambda k=kind: _set_type_filter(k),
-            bg=ACCENT if kind == "all" else BG_INPUT,
-            fg=FG_TEXT,
-            activebackground=BORDER,
-            activeforeground=FG_TEXT,
-            relief="flat",
-            bd=0,
-            padx=9,
-            pady=4,
-            cursor="hand2",
-            font=("Segoe UI", 9),
-        )
+    for kind in ("all", "chat", "code", "vision", "reason", "image", "audio", "embed"):
+        lbl = "All" if kind == "all" else kind
+        b = _btn(type_bar, lbl, lambda k=kind: _set_type_filter(k), kind="pill")
         b.pack(side="left", padx=2)
+        if kind == "all":
+            _style_button(b, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
         type_buttons[kind] = b
 
-    _btn(toolbar, "Settings", lambda: _open_settings_dialog()).pack(side="right", padx=(6, 0))
-    _btn(toolbar, "Refresh", lambda: _start_background_scan()).pack(side="right", padx=(6, 0))
-    _btn(toolbar, "Browse Folder", lambda: _browse_models_folder()).pack(side="right", padx=(6, 0))
+    settings_btn = _btn(toolbar, "Settings", lambda: _open_settings_dialog(), kind="secondary")
+    settings_btn.pack(side="right", padx=(6, 0))
+    refresh_btn = _btn(toolbar, "Refresh (F5)", lambda: _start_background_scan(), kind="secondary")
+    refresh_btn.pack(side="right", padx=(6, 0))
+    browse_btn = _btn(toolbar, "Browse Folder", lambda: _browse_models_folder(), kind="secondary")
+    browse_btn.pack(side="right", padx=(6, 0))
 
-    # ---------------- Model Table ----------------
-    table_card = tk.Frame(root, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
-    table_card.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    # ---------------- Content: Model Table + Details Inspector ----------------
+    content = tk.Frame(root, bg=BG_ROOT)
+    content.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+    details_card = tk.Frame(
+        content,
+        bg=BG_CARD,
+        highlightbackground=BORDER,
+        highlightthickness=1,
+        padx=12,
+        pady=10,
+    )
+    details_card.pack(side="right", fill="y", padx=(8, 0))
+
+    table_card = tk.Frame(content, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
+    table_card.pack(side="left", fill="both", expand=True)
 
     cols = ("model", "type", "quant", "size", "vram", "maxctx", "fit")
-    tree = ttk.Treeview(table_card, columns=cols, show="headings", selectmode="browse")
     headings = {
-        "model": ("Model", 360, "w"),
-        "type": ("Type", 78, "center"),
-        "quant": ("Quant", 92, "center"),
-        "size": ("Size", 80, "e"),
-        "vram": ("VRAM", 88, "e"),
-        "maxctx": ("MaxCtx", 80, "e"),
-        "fit": ("Fit", 150, "w"),
+        "model": ("Model", 250, "w", 140),
+        "type": ("Type", 64, "center", 56),
+        "quant": ("Quant", 76, "center", 64),
+        "size": ("Size", 68, "e", 60),
+        "vram": ("VRAM", 74, "e", 64),
+        "maxctx": ("MaxCtx", 62, "e", 56),
+        "fit": ("Fit", 138, "w", 110),
     }
+    tree = ttk.Treeview(table_card, columns=cols, show="headings", selectmode="browse")
+    for c, (label, width, anchor, minwidth) in headings.items():
+        tree.heading(c, text=label, command=lambda col=c: _sort_by(col))
+        tree.column(
+            c,
+            width=int(width * dpi),
+            minwidth=int(minwidth * dpi),
+            anchor=anchor,
+            stretch=(c == "model"),
+        )
+    tree.tag_configure("fits_vram", foreground=GREEN)
+    tree.tag_configure("needs_vram_freed", foreground=YELLOW)
+    tree.tag_configure("partial_offload", foreground=YELLOW)
+    tree.tag_configure("cpu_only", foreground=CYAN)
+    tree.tag_configure("may_not_fit", foreground=RED)
+    tree.tag_configure("pending", foreground=FG_MUTED)
+    tree.tag_configure("odd", background=BG_STRIPE)
+    tree.tag_configure("even", background=BG_CARD)
+
+    vsb = ttk.Scrollbar(table_card, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=vsb.set)
+    tree.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
+
+    empty_label = tk.Label(
+        table_card,
+        text="",
+        bg=BG_CARD,
+        fg=FG_MUTED,
+        font=body_font,
+        justify="center",
+        wraplength=max(240, int(360 * dpi)),
+    )
+
+    tk.Label(details_card, text="MODEL DETAILS", bg=BG_CARD, fg=FG_MUTED, font=(base_family, 8, "bold"), anchor="w").pack(fill="x")
+    detail_name_var = tk.StringVar(value="No model selected")
+    detail_name_label = tk.Label(
+        details_card,
+        textvariable=detail_name_var,
+        bg=BG_CARD,
+        fg=FG_TEXT,
+        font=(base_family, 11, "bold"),
+        anchor="w",
+        justify="left",
+        wraplength=max(200, int(250 * dpi)),
+    )
+    detail_name_label.pack(fill="x", pady=(4, 2))
+
+    detail_type_var = tk.StringVar(value="Select a model to inspect its path, KV cache, and fit details.")
+    detail_type_label = tk.Label(
+        details_card,
+        textvariable=detail_type_var,
+        bg=BG_CARD,
+        fg=FG_MUTED,
+        font=meta_font,
+        anchor="w",
+        justify="left",
+        wraplength=max(200, int(250 * dpi)),
+    )
+    detail_type_label.pack(fill="x", pady=(0, 4))
+
+    detail_path_var = tk.StringVar(value="")
+    detail_path_label = tk.Label(
+        details_card,
+        textvariable=detail_path_var,
+        bg=BG_CARD,
+        fg=FG_DIM,
+        font=small_font,
+        anchor="w",
+        justify="left",
+        wraplength=max(200, int(250 * dpi)),
+    )
+    detail_path_label.pack(fill="x", pady=(0, 4))
+
+    tk.Frame(details_card, bg=BORDER, height=1).pack(fill="x", pady=(2, 6))
+
+    detail_fit_var = tk.StringVar(value="-")
+    detail_fit_label = tk.Label(details_card, textvariable=detail_fit_var, bg=BG_CARD, fg=FG_TEXT, font=button_bold_font, anchor="w", justify="left")
+    detail_fit_label.pack(fill="x", pady=(0, 4))
+
+    def _detail_line() -> tk.StringVar:
+        var = tk.StringVar(value="-")
+        tk.Label(
+            details_card,
+            textvariable=var,
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            font=meta_font,
+            anchor="w",
+            justify="left",
+            wraplength=max(200, int(250 * dpi)),
+        ).pack(fill="x", pady=1)
+        return var
+
+    detail_size_var = _detail_line()
+    detail_total_var = _detail_line()
+    detail_limits_var = _detail_line()
+    detail_arch_var = _detail_line()
+    detail_hf_var = _detail_line()
+
+    tk.Frame(details_card, bg=BG_CARD).pack(fill="both", expand=True)
+    details_btns = tk.Frame(details_card, bg=BG_CARD)
+    details_btns.pack(fill="x", pady=(6, 0))
+    copy_path_btn = _btn(details_btns, "Copy Path", lambda: _copy_selected_path(), kind="quiet")
+    copy_path_btn.pack(side="left")
+    reveal_btn = _btn(details_btns, "Reveal File", lambda: _reveal_selected(), kind="quiet")
+    reveal_btn.pack(side="left", padx=(4, 0))
+    copy_path_btn.configure(state="disabled")
+    reveal_btn.configure(state="disabled")
+
+    # ---------------- Bottom Launch Dock ----------------
+    dock = tk.Frame(root, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
+    dock.pack(fill="x", padx=12, pady=(0, 12))
+
+    dock_top = tk.Frame(dock, bg=BG_CARD)
+    dock_top.pack(fill="x")
+    selected_var = tk.StringVar(value="Select a model above (or double-click to launch)")
+    tk.Label(
+        dock_top,
+        textvariable=selected_var,
+        bg=BG_CARD,
+        fg=FG_TEXT,
+        font=(base_family, 10, "bold"),
+        anchor="w",
+    ).pack(side="left", fill="x", expand=True)
+
+    options_row = tk.Frame(dock, bg=BG_CARD)
+    options_row.pack(fill="x", pady=(6, 0))
+    ctx_var = tk.StringVar(value=format_ctx_short(cfg.default_ctx))
+    flash_var = tk.BooleanVar(value=False)
+    gpu_var = tk.StringVar(value="Auto")
+
+    tk.Label(options_row, text="Context", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 4))
+    for preset in ("8k", "16k", "32k", "64k"):
+        _btn(options_row, preset, lambda p=preset: _set_ctx_preset(p), kind="pill").pack(side="left", padx=1)
+    ctx_entry = tk.Entry(
+        options_row,
+        textvariable=ctx_var,
+        bg=BG_INPUT,
+        fg=FG_TEXT,
+        insertbackground=FG_TEXT,
+        relief="flat",
+        width=8,
+        font=body_font,
+        justify="center",
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=ACCENT,
+    )
+    ctx_entry.pack(side="left", ipady=4, padx=(6, 6))
+    ctx_hint_label = tk.Label(options_row, text="", bg=BG_CARD, fg=RED, font=small_font)
+    ctx_hint_label.pack(side="left", padx=(0, 8))
+
+    tk.Checkbutton(
+        options_row,
+        text="Flash Attn",
+        variable=flash_var,
+        bg=BG_CARD,
+        fg=FG_MUTED,
+        selectcolor=BG_INPUT,
+        activebackground=BG_CARD,
+        activeforeground=FG_TEXT,
+        highlightthickness=1,
+        highlightbackground=BG_CARD,
+        highlightcolor=ACCENT,
+        takefocus=1,
+        cursor="hand2",
+        font=meta_font,
+    ).pack(side="left", padx=(0, 10))
+
+    tk.Label(options_row, text="GPU layers", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 4))
+    gpu_entry = tk.Entry(
+        options_row,
+        textvariable=gpu_var,
+        bg=BG_INPUT,
+        fg=FG_TEXT,
+        insertbackground=FG_TEXT,
+        relief="flat",
+        width=6,
+        font=meta_font,
+        justify="center",
+        highlightthickness=1,
+        highlightbackground=BORDER,
+        highlightcolor=ACCENT,
+    )
+    gpu_entry.pack(side="left", ipady=4)
+
+    actions_row = tk.Frame(dock, bg=BG_CARD)
+    actions_row.pack(fill="x", pady=(8, 0))
+    launch_btn = _btn(actions_row, "Launch Model", lambda: _launch_selected(), kind="primary")
+    launch_btn.pack(side="left", padx=(0, 6))
+    stop_btn = _btn(actions_row, "Stop", lambda: _stop_running(False), kind="quiet")
+    stop_btn.pack(side="left", padx=(0, 6))
+    copy_api_btn = _btn(actions_row, "Copy API URL", lambda: _copy_api_url(), kind="secondary")
+    copy_api_btn.pack(side="left", padx=(0, 6))
+    webui_btn = _btn(actions_row, "Open Web UI", lambda: _open_web_ui(), kind="secondary")
+    webui_btn.pack(side="left", padx=(0, 6))
+    log_btn = _btn(actions_row, "Server Log", lambda: _open_log_viewer(), kind="secondary")
+    log_btn.pack(side="left")
+
+    status_var = tk.StringVar(value="Ready.")
+    status_label = tk.Label(
+        dock,
+        textvariable=status_var,
+        bg=BG_CARD,
+        fg=FG_MUTED,
+        font=meta_font,
+        anchor="w",
+        justify="left",
+    )
+    status_label.pack(fill="x", pady=(8, 0))
+
+    def _set_status(message: str, kind: str = "muted") -> None:
+        colors = {"muted": FG_MUTED, "info": CYAN, "ok": GREEN_SOFT, "warn": YELLOW, "error": RED}
+        status_var.set(message)
+        status_label.configure(fg=colors.get(kind, FG_MUTED))
+
+    def _ctx_state() -> tuple[int, Optional[str]]:
+        raw = ctx_var.get()
+        parsed = parse_ctx_text(raw)
+        if parsed is None:
+            if raw.strip():
+                return state["cfg"].default_ctx, "Invalid context (min 512, e.g. 16k)"
+            return state["cfg"].default_ctx, None
+        return parsed, None
+
+    def _current_ctx() -> int:
+        return _ctx_state()[0]
+
+    def _commit_ctx() -> bool:
+        _ctx, err = _ctx_state()
+        if err:
+            ctx_hint_label.configure(text=err, fg=RED)
+            return False
+        ctx_hint_label.configure(text="")
+        _recompute_fits()
+        return True
+
+    def _set_ctx_preset(preset: str) -> None:
+        ctx_var.set(preset)
+        _commit_ctx()
+
+    def _update_header_badges() -> None:
+        c: AppConfig = state["cfg"]
+        hw: HardwareInfo = state["hw"]
+        lp: Optional[Path] = state["llama_path"]
+        dirs_str = ", ".join(c.models_dirs) if c.models_dirs else "(no folder set)"
+        if state["hw_ready"]:
+            gpu_label = hw.gpu_name or ("GPU" if hw.total_vram_gb > 0 else "CPU mode")
+            vram_str = (
+                f"{hw.free_vram_gb:.1f}/{hw.total_vram_gb:.1f} GB VRAM"
+                if hw.total_vram_gb > 0
+                else "no GPU VRAM"
+            )
+            hw_text = f"RAM: {hw.free_ram_gb:.1f}/{hw.total_ram_gb:.1f} GB free  |  {gpu_label}: {vram_str}"
+            engine_str = lp.name if lp else "llama-server NOT FOUND"
+        else:
+            hw_text = "Detecting RAM & GPU VRAM..."
+            engine_str = lp.name if lp else "detecting llama-server..."
+        hw_var.set(f"{hw_text}  |  Engine: {engine_str}  |  Folder: {dirs_str}")
+
+        oc = get_opencode_integration_status(alias=c.alias)
+        if oc.get("installed"):
+            _style_button(oc_pill_btn, "#14532d", "#166534", "#14532d", fg=GREEN_SOFT)
+            oc_pill_btn.configure(text=f"OpenCode: {oc['provider_key']} (OK)")
+        elif oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema"):
+            _style_button(oc_pill_btn, "#3b2f12", "#52401b", "#3b2f12", fg=YELLOW)
+            oc_pill_btn.configure(text="OpenCode: config error")
+        else:
+            _style_button(oc_pill_btn, BG_INPUT, "#2b3149", ACCENT, fg=FG_TEXT)
+            oc_pill_btn.configure(text="OpenCode / T3 Bridge")
+
+    def _sync_action_states() -> None:
+        if state["closing"]:
+            return
+        busy = bool(state["busy"])
+        linking = bool(state["link_running"])
+        locked = busy or linking
+        running = bool(state["server_status"].get("running"))
+        normal_or_disabled = "disabled" if locked else "normal"
+        for widget in (launch_btn, settings_btn, refresh_btn, browse_btn):
+            widget.configure(state=normal_or_disabled)
+        oc_pill_btn.configure(state="disabled" if locked else "normal")
+        if busy:
+            stop_btn.configure(state="disabled")
+            webui_btn.configure(state="disabled")
+            copy_api_btn.configure(state="disabled")
+        else:
+            stop_btn.configure(state="normal" if running else "disabled")
+            webui_btn.configure(state="normal" if running else "disabled")
+            copy_api_btn.configure(state="normal")
+        if running:
+            _style_button(stop_btn, "#3b1717", "#5c1f1f", "#7f1d1d", fg=RED_SOFT)
+        else:
+            _style_button(stop_btn, BG_INPUT, BG_INPUT, BG_INPUT, fg=FG_MUTED)
+        log_btn.configure(state="normal")
+
+    def _set_busy(flag: bool) -> None:
+        state["busy"] = flag
+        if not state["closing"]:
+            try:
+                root.configure(cursor="watch" if flag else "")
+            except tk.TclError:
+                pass
+        _sync_action_states()
+
+    def _apply_server_status(st: dict[str, Any]) -> None:
+        state["server_status"] = st
+        c: AppConfig = state["cfg"]
+        if st.get("log_path"):
+            state["last_log_path"] = str(st["log_path"])
+        if st.get("running"):
+            port = st.get("port", c.default_port)
+            label = (st.get("model_name") or "llama-server")[:24]
+            if st.get("ready"):
+                state_word = "READY"
+            elif st.get("health") == "loading":
+                state_word = "LOADING"
+            else:
+                state_word = "RUNNING"
+            server_pill.configure(text=f"{state_word} :{port} ({label})", bg="#14532d", fg=GREEN_SOFT)
+        else:
+            server_pill.configure(text=f"STOPPED :{c.default_port}", bg=BG_INPUT, fg=FG_MUTED)
+        _sync_action_states()
+
+    def _refresh_server_pill() -> None:
+        if state["closing"] or state["status_refresh_running"]:
+            return
+        state["status_refresh_running"] = True
+        c: AppConfig = state["cfg"]
+
+        def _worker() -> None:
+            try:
+                st = get_server_status(host=c.default_host, port=c.default_port, health_timeout=0.35)
+            except Exception:
+                st = {
+                    "running": False,
+                    "ready": False,
+                    "health": "error",
+                    "host": c.default_host,
+                    "port": c.default_port,
+                }
+
+            def _apply() -> None:
+                state["status_refresh_running"] = False
+                _apply_server_status(st)
+
+            _ui_call(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _recompute_fits() -> None:
+        ctx = _current_ctx()
+        hw: HardwareInfo = state["hw"]
+        models: list[GgufMetadata] = state["models"]
+        if state["hw_ready"]:
+            rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+        else:
+            rows = [(m, _pending_fit(m)) for m in models]
+        state["rows"] = rows
+        state["fit_by_path"] = {str(m.path): fit for m, fit in rows}
+        _refresh_table()
+
+    def _get_selected_meta() -> Optional[GgufMetadata]:
+        sel = tree.selection()
+        if not sel:
+            return None
+        return state["item_to_meta"].get(sel[0])
+
+    def _update_headings() -> None:
+        for col, (label, _width, _anchor, _minw) in headings.items():
+            arrow = ""
+            if col == state["sort_col"]:
+                arrow = " ▼" if state["sort_rev"] else " ▲"
+            tree.heading(col, text=label + arrow)
 
     def _sort_by(col: str) -> None:
         if state["sort_col"] == col:
@@ -246,336 +948,539 @@ def launch_gui(
             state["sort_rev"] = False
         _refresh_table()
 
-    for c, (label, width, anchor) in headings.items():
-        tree.heading(c, text=label, command=lambda col=c: _sort_by(col))
-        tree.column(c, width=width, anchor=anchor, stretch=(c == "model"))
-
-    tree.tag_configure("fits_vram", foreground=GREEN)
-    tree.tag_configure("needs_vram_freed", foreground=YELLOW)
-    tree.tag_configure("partial_offload", foreground=YELLOW)
-    tree.tag_configure("cpu_only", foreground=CYAN)
-    tree.tag_configure("may_not_fit", foreground=RED)
-
-    vsb = ttk.Scrollbar(table_card, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=vsb.set)
-    tree.pack(side="left", fill="both", expand=True)
-    vsb.pack(side="right", fill="y")
-
-    # ---------------- Bottom Launch Dock ----------------
-    dock = tk.Frame(root, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
-    dock.pack(fill="x", padx=12, pady=(0, 12))
-
-    dock_top = tk.Frame(dock, bg=BG_CARD)
-    dock_top.pack(fill="x")
-
-    selected_var = tk.StringVar(value="Select a model above (or double-click to launch)")
-    tk.Label(dock_top, textvariable=selected_var, bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", fill="x", expand=True)
-
-    ctx_var = tk.StringVar(value=format_ctx_short(cfg.default_ctx))
-    flash_var = tk.BooleanVar(value=False)
-
-    tk.Label(dock_top, text="Context:", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(8, 4))
-    for preset in ("8k", "16k", "32k", "64k"):
-        tk.Button(
-            dock_top,
-            text=preset,
-            command=lambda p=preset: _set_ctx_preset(p),
-            bg=BG_INPUT,
-            fg=FG_TEXT,
-            activebackground=BORDER,
-            activeforeground=FG_TEXT,
-            relief="flat",
-            bd=0,
-            padx=7,
-            pady=3,
-            cursor="hand2",
-            font=("Segoe UI", 8),
-        ).pack(side="left", padx=1)
-
-    ctx_entry = tk.Entry(
-        dock_top,
-        textvariable=ctx_var,
-        bg=BG_INPUT,
-        fg=FG_TEXT,
-        insertbackground=FG_TEXT,
-        relief="flat",
-        width=8,
-        font=("Segoe UI", 10),
-        justify="center",
-    )
-    ctx_entry.pack(side="left", ipady=4, padx=(6, 10))
-
-    tk.Checkbutton(
-        dock_top,
-        text="Flash Attn",
-        variable=flash_var,
-        bg=BG_CARD,
-        fg=FG_MUTED,
-        selectcolor=BG_INPUT,
-        activebackground=BG_CARD,
-        activeforeground=FG_TEXT,
-        font=("Segoe UI", 9),
-    ).pack(side="left", padx=(0, 10))
-
-    launch_btn = _btn(dock_top, "Launch Model", lambda: _launch_selected(), primary=True)
-    launch_btn.pack(side="left", padx=(0, 6))
-    stop_btn = _btn(dock_top, "Stop", lambda: _stop_running(), danger=True)
-    stop_btn.pack(side="left", padx=(0, 6))
-    webui_btn = _btn(dock_top, "Open Web UI", lambda: _open_web_ui())
-    webui_btn.pack(side="left")
-
-    status_var = tk.StringVar(value="Ready.")
-    tk.Label(dock, textvariable=status_var, bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x", pady=(6, 0))
-
-    # ---------------- Core UI Logic ----------------
-    def _current_ctx() -> int:
-        parsed = parse_ctx_text(ctx_var.get())
-        return parsed if parsed is not None else state["cfg"].default_ctx
-
-    def _set_ctx_preset(preset: str) -> None:
-        ctx_var.set(preset)
-        _recompute_fits()
-
-    def _update_header_badges() -> None:
-        c: AppConfig = state["cfg"]
-        hw: HardwareInfo = state["hw"]
-        lp: Optional[Path] = state["llama_path"]
-
-        gpu_label = hw.gpu_name or ("GPU" if hw.total_vram_gb > 0 else "CPU mode")
-        vram_str = (
-            f"{hw.free_vram_gb:.1f}/{hw.total_vram_gb:.1f} GB VRAM"
-            if hw.total_vram_gb > 0
-            else "no GPU VRAM"
-        )
-        engine_str = lp.name if lp else "llama-server NOT FOUND"
-        dirs_str = ", ".join(c.models_dirs) if c.models_dirs else "(no folder set)"
-        hw_var.set(
-            f"RAM: {hw.free_ram_gb:.1f}/{hw.total_ram_gb:.1f} GB free   |   "
-            f"{gpu_label}: {vram_str}   |   Engine: {engine_str}   |   Folder: {dirs_str}"
-        )
-
-        oc = get_opencode_integration_status(alias=c.alias)
-        if oc.get("installed"):
-            oc_pill_btn.configure(text=f"OpenCode: {oc['provider_key']} (OK)", bg="#14532d")
+    def _update_empty_state(row_count: int) -> None:
+        if row_count > 0:
+            empty_label.place_forget()
+            return
+        query = search_var.get().strip()
+        if state["models"]:
+            if query:
+                text = f"No models match '{query}'.\nPress Esc in the search box to clear."
+            elif state["type_filter"] != "all":
+                text = f"No '{state['type_filter']}' models found.\nTry the 'All' filter."
+            else:
+                text = "No models match the current filters."
+        elif state["scanning"]:
+            text = "Scanning models...\nYour GGUF files will appear here."
         else:
-            oc_pill_btn.configure(text="Link OpenCode / T3", bg=BG_INPUT)
-
-    def _refresh_server_pill() -> None:
-        c: AppConfig = state["cfg"]
-        st = get_server_status(host=c.default_host, port=c.default_port)
-        if st.get("running"):
-            lbl = st.get("model_name") or "llama-server"
-            server_pill.configure(
-                text=f"RUNNING :{st['port']} ({lbl[:24]})",
-                bg="#14532d",
-                fg=GREEN,
-            )
-        else:
-            server_pill.configure(text=f"STOPPED :{c.default_port}", bg=BG_INPUT, fg=FG_MUTED)
-
-    def _recompute_fits() -> None:
-        ctx = _current_ctx()
-        hw: HardwareInfo = state["hw"]
-        state["rows"] = [(m, estimate_fit(m, hw, context_length=ctx)) for m in state["models"]]
-        _refresh_table()
+            dirs = ", ".join(state["cfg"].models_dirs) or "(no folder set)"
+            text = f"No GGUF models found.\nFolder: {dirs}\nClick 'Browse Folder' to choose a models folder."
+        empty_label.configure(text=text)
+        empty_label.place(relx=0.5, rely=0.5, anchor="center")
+        try:
+            empty_label.lift()
+        except tk.TclError:
+            pass
 
     def _refresh_table() -> None:
-        query = search_var.get().strip().lower()
-        t_filter = state["type_filter"]
-        rows: list[tuple[GgufMetadata, FitEstimate]] = state["rows"]
-
-        name_counts: dict[str, int] = {}
-        for m, _f in rows:
-            k = m.display_name.lower()
-            name_counts[k] = name_counts.get(k, 0) + 1
-
-        filtered: list[tuple[GgufMetadata, FitEstimate]] = []
-        for m, f in rows:
-            if t_filter != "all" and (m.model_type or "chat") != t_filter:
-                continue
-            if query:
-                if (
-                    query not in m.display_name.lower()
-                    and query not in m.path.name.lower()
-                    and query not in (m.model_type or "").lower()
-                    and query not in (m.quantization or "").lower()
-                ):
-                    continue
-            filtered.append((m, f))
-
-        sort_col = state["sort_col"]
-        rev = state["sort_rev"]
-        if sort_col == "model":
-            filtered.sort(key=lambda r: r[0].display_name.lower(), reverse=rev)
-        elif sort_col == "type":
-            filtered.sort(key=lambda r: (r[0].model_type or "").lower(), reverse=rev)
-        elif sort_col == "quant":
-            filtered.sort(key=lambda r: (r[0].quantization or "").lower(), reverse=rev)
-        elif sort_col == "size":
-            filtered.sort(key=lambda r: r[1].weights_gb, reverse=rev)
-        elif sort_col == "vram":
-            filtered.sort(key=lambda r: r[1].total_gb, reverse=rev)
-        elif sort_col == "maxctx":
-            filtered.sort(key=lambda r: r[1].max_fit_context or 0, reverse=rev)
-        elif sort_col == "fit":
-            filtered.sort(key=lambda r: r[1].status, reverse=rev)
-
+        if state["closing"]:
+            return
+        rows = build_model_rows(
+            state["rows"],
+            query=search_var.get(),
+            type_filter=state["type_filter"],
+            sort_col=state["sort_col"],
+            sort_rev=state["sort_rev"],
+            last_model=state["cfg"].last_model,
+        )
         prev_sel = _get_selected_meta()
         tree.delete(*tree.get_children())
         state["item_to_meta"].clear()
-
         last_path = state["cfg"].last_model
         reselect_id: Optional[str] = None
-        for m, f in filtered:
-            label = m.display_name
-            if name_counts.get(m.display_name.lower(), 0) > 1 and m.path.parent.name:
-                label = f"{label} ({m.path.parent.name})"
-            if last_path and str(m.path) == last_path:
-                label = f"* {label}"
-            vram_text = f"{'' if f.exact_kv else '~'}{f.total_gb:.1f} GB"
+        for idx, row in enumerate(rows):
             iid = tree.insert(
                 "",
                 "end",
                 values=(
-                    label,
-                    m.model_type or "chat",
-                    m.quantization or "-",
-                    f"{f.weights_gb:.1f} GB",
-                    vram_text,
-                    format_ctx_short(f.max_fit_context),
-                    f.status_label,
+                    row.label,
+                    row.meta.model_type or "chat",
+                    row.meta.quantization or "-",
+                    f"{row.fit.weights_gb:.1f} GB",
+                    row.vram_text,
+                    format_ctx_short(row.fit.max_fit_context),
+                    row.fit_text,
                 ),
-                tags=(f.status,),
+                tags=(row.fit.status, "odd" if idx % 2 else "even"),
             )
-            state["item_to_meta"][iid] = m
-            if prev_sel and m.path == prev_sel.path:
+            state["item_to_meta"][iid] = row.meta
+            if prev_sel and row.meta.path == prev_sel.path:
                 reselect_id = iid
-            elif reselect_id is None and last_path and str(m.path) == last_path:
+            elif reselect_id is None and last_path and str(row.meta.path) == last_path:
                 reselect_id = iid
-
+        _update_headings()
         if reselect_id:
             tree.selection_set(reselect_id)
             tree.see(reselect_id)
-            _on_select()
-
-    def _get_selected_meta() -> Optional[GgufMetadata]:
-        sel = tree.selection()
-        if not sel:
-            return None
-        return state["item_to_meta"].get(sel[0])
+        _on_select()
+        _update_empty_state(len(rows))
 
     def _on_select(_event: Any = None) -> None:
+        if not _alive():
+            return
+        meta = _get_selected_meta()
+        if meta is None:
+            selected_var.set("Select a model above (or double-click to launch)")
+            detail_name_var.set("No model selected")
+            detail_type_var.set("Select a model to inspect its path, KV cache, and fit details.")
+            detail_path_var.set("")
+            detail_fit_var.set("-")
+            detail_fit_label.configure(fg=FG_MUTED)
+            for var in (detail_size_var, detail_total_var, detail_limits_var, detail_arch_var, detail_hf_var):
+                var.set("-")
+            copy_path_btn.configure(state="disabled")
+            reveal_btn.configure(state="disabled")
+            return
+        fit = state["fit_by_path"].get(str(meta.path))
+        if fit is None:
+            fit = _pending_fit(meta)
+        selected_var.set(
+            f"{meta.display_name}   [{meta.model_type or 'chat'} | {meta.quantization or '-'} | "
+            f"{'' if fit.exact_kv else '~'}{fit.total_gb:.1f} GB | {fit.status_label}]"
+        )
+        detail_name_var.set(meta.display_name)
+        detail_type_var.set(f"{meta.model_type or 'chat'}  |  quant: {meta.quantization or '-'}")
+        detail_path_var.set(str(meta.path))
+        detail_fit_var.set(f"Fit: {fit.status_label}")
+        detail_fit_label.configure(fg=FIT_COLORS.get(fit.status, FG_TEXT))
+        kv_kind = "exact" if fit.exact_kv else "est."
+        detail_size_var.set(f"Weights: {fit.weights_gb:.2f} GB  |  KV: {fit.kv_cache_gb:.2f} GB ({kv_kind})")
+        detail_total_var.set(
+            f"Total est.: {'' if fit.exact_kv else '~'}{fit.total_gb:.2f} GB  |  Overhead: {fit.overhead_gb:.2f} GB"
+        )
+        max_ctx_text = format_ctx_short(fit.max_fit_context) if fit.max_fit_context else "does not fit"
+        detail_limits_var.set(f"Max fit ctx: {max_ctx_text}  |  GPU layers: {fit.recommended_gpu_layers}")
+        detail_arch_var.set(
+            f"Arch: {meta.architecture or '-'}  |  layers: {meta.block_count or '-'}  |  train ctx: {meta.context_length or '-'}"
+        )
+        detail_hf_var.set(f"HF: {meta.hf_repo or 'not matched'}")
+        copy_path_btn.configure(state="normal")
+        reveal_btn.configure(state="normal")
+
+    def _copy_to_clipboard(text: str) -> None:
+        try:
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            root.update_idletasks()
+        except tk.TclError:
+            pass
+
+    def _copy_selected_path() -> None:
         meta = _get_selected_meta()
         if meta is None:
             return
-        fit = estimate_fit(meta, state["hw"], context_length=_current_ctx())
-        selected_var.set(
-            f"{meta.display_name}  [{meta.model_type} | {meta.quantization or '-'} | "
-            f"est. {fit.total_gb:.1f} GB | {fit.status_label}]"
+        _copy_to_clipboard(str(meta.path))
+        _set_status(f"Copied model path: {meta.path}", "ok")
+
+    def _open_in_file_manager(target: Path) -> None:
+        sys_lower = platform.system().lower()
+        if sys_lower == "windows":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+            return
+        opener = ["open", str(target)] if sys_lower == "darwin" else ["xdg-open", str(target)]
+        subprocess.run(
+            opener,
+            timeout=5.0,
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
 
+    def _reveal_selected() -> None:
+        meta = _get_selected_meta()
+        if meta is None:
+            return
+        try:
+            _open_in_file_manager(meta.path.parent)
+            _set_status(f"Opened folder: {meta.path.parent}", "info")
+        except Exception as exc:
+            _set_status(f"Could not open folder: {exc}", "error")
+
+    def _copy_api_url() -> None:
+        st = state["server_status"]
+        if st.get("running"):
+            host = st.get("host", state["cfg"].default_host)
+            port = st.get("port", state["cfg"].default_port)
+        else:
+            host = state["cfg"].default_host
+            port = state["cfg"].default_port
+        url = f"http://{host}:{port}/v1"
+        _copy_to_clipboard(url)
+        _set_status(f"Copied API URL: {url}", "ok")
+
+    def _open_web_ui() -> None:
+        st = state["server_status"]
+        if not st.get("running"):
+            _set_status("Server is not running. Launch a model first.", "warn")
+            return
+        host = st.get("host", state["cfg"].default_host)
+        port = st.get("port", state["cfg"].default_port)
+        url = f"http://{host}:{port}"
+        try:
+            webbrowser.open_new_tab(url)
+            _set_status(f"Opening Web UI: {url}", "info")
+        except Exception as exc:
+            _set_status(f"Could not open Web UI: {exc}", "error")
+
+    def _open_log_viewer() -> None:
+        existing = state.get("log_window")
+        if existing is not None and _widget_alive(existing):
+            try:
+                existing.deiconify()
+                existing.lift()
+                existing.focus_set()
+            except tk.TclError:
+                pass
+            return
+        win = tk.Toplevel(root)
+        win.title("GGUF-Run Server Log")
+        win.configure(bg=BG_CARD)
+        win.geometry(f"{int(800 * dpi)}x{int(460 * dpi)}")
+        win.transient(root)
+        state["log_window"] = win
+        state["log_last_content"] = None
+        log_path_var = tk.StringVar(value=f"Log: {state['last_log_path']}")
+        top = tk.Frame(win, bg=BG_CARD, padx=12, pady=10)
+        top.pack(fill="x")
+        tk.Label(top, textvariable=log_path_var, bg=BG_CARD, fg=FG_MUTED, font=meta_font, anchor="w").pack(side="left", fill="x", expand=True)
+        body = tk.Frame(win, bg=BG_CARD, padx=12, pady=(0, 8))
+        body.pack(fill="both", expand=True)
+        text_widget = tk.Text(
+            body,
+            bg=BG_ROOT,
+            fg=FG_TEXT,
+            insertbackground=FG_TEXT,
+            relief="flat",
+            wrap="none",
+            font=(mono_family, 9),
+            state="disabled",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        yscroll = ttk.Scrollbar(body, orient="vertical", command=text_widget.yview)
+        text_widget.configure(yscrollcommand=yscroll.set)
+        text_widget.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
+
+        def _on_log_close() -> None:
+            state["log_window"] = None
+            aid = state.get("log_after_id")
+            state["log_after_id"] = None
+            if aid is not None:
+                try:
+                    win.after_cancel(aid)
+                except tk.TclError:
+                    pass
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        def _refresh_log() -> None:
+            if state.get("log_window") is not win or not _widget_alive(win):
+                return
+            current_path = state.get("last_log_path") or str(default_log_path())
+            log_path_var.set(f"Log: {current_path}")
+            content = read_log_tail(Path(current_path), max_lines=250, max_bytes=65536)
+            if content != state.get("log_last_content"):
+                state["log_last_content"] = content
+                try:
+                    text_widget.configure(state="normal")
+                    text_widget.delete("1.0", "end")
+                    text_widget.insert("end", content or "(log file is empty or not created yet)")
+                    text_widget.configure(state="disabled")
+                    text_widget.see("end")
+                except tk.TclError:
+                    return
+            if state.get("log_window") is win:
+                try:
+                    state["log_after_id"] = win.after(700, _refresh_log)
+                except tk.TclError:
+                    pass
+
+        def _copy_log_path() -> None:
+            current = state.get("last_log_path") or str(default_log_path())
+            _copy_to_clipboard(str(current))
+            _set_status(f"Copied log path: {current}", "ok")
+
+        def _open_log_file() -> None:
+            current = Path(state.get("last_log_path") or default_log_path())
+            if not current.is_file():
+                _set_status("Log file does not exist yet.", "warn")
+                return
+            try:
+                _open_in_file_manager(current)
+            except Exception as exc:
+                _set_status(f"Could not open log file: {exc}", "error")
+
+        win.protocol("WM_DELETE_WINDOW", _on_log_close)
+        log_btns = tk.Frame(win, bg=BG_CARD, padx=12, pady=(0, 10))
+        log_btns.pack(fill="x")
+        _btn(log_btns, "Copy Log Path", _copy_log_path, kind="secondary").pack(side="left")
+        _btn(log_btns, "Open Log File", _open_log_file, kind="secondary").pack(side="left", padx=(6, 0))
+        _btn(log_btns, "Close", _on_log_close, kind="quiet").pack(side="right")
+        _refresh_log()
+
+    def _browse_models_folder() -> None:
+        if state["busy"] or state["closing"] or state["link_running"]:
+            return
+        picked = filedialog.askdirectory(title="Select folder containing GGUF models", parent=root)
+        if not picked:
+            return
+        resolved = str(Path(picked).expanduser().resolve())
+        new_cfg = replace(state["cfg"], models_dirs=(resolved,), setup_complete=True)
+        try:
+            save_config(new_cfg, path=config_path)
+        except OSError as exc:
+            _set_status(f"Could not save config: {exc}", "error")
+            messagebox.showerror("Save Failed", str(exc), parent=root)
+            return
+        state["cfg"] = new_cfg
+        search_var.set("")
+        state["type_filter"] = "all"
+        for key, btn in type_buttons.items():
+            if key == "all":
+                _style_button(btn, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
+            else:
+                _style_button(btn, BG_INPUT, "#2b3149", BORDER, fg=FG_TEXT)
+        _update_header_badges()
+        _start_background_scan()
+
+    def _prompt_first_run_folder(gen: int) -> None:
+        if state["closing"] or state["scan_gen"] != gen or state["cfg"].models_dirs:
+            return
+        _set_status("No models folder set. Choose a folder containing GGUF files...", "warn")
+        _browse_models_folder()
+
     def _start_background_scan() -> None:
+        if state["closing"] or state["busy"] or state["link_running"]:
+            return
+        if state.get("scan_inflight"):
+            state["rescan_pending"] = True
+            return
+        state["scan_inflight"] = True
+        state["rescan_pending"] = False
+        state["scan_workers_left"] = 2
         state["scan_gen"] += 1
         gen = state["scan_gen"]
         c: AppConfig = state["cfg"]
-        status_var.set("Scanning hardware and GGUF models...")
+        state["scanning"] = True
+        state["hf_pending"] = False
+        _set_status("Scanning GGUF models...", "info")
+        if not state["models"]:
+            _refresh_table()
 
-        def _worker() -> None:
-            lp = find_llama_server(c.llama_server_path)
-            hw = detect_hardware(lp)
+        def _models_worker() -> None:
             dirs = [Path(d) for d in c.models_dirs]
             if not dirs:
-                suggested = suggest_model_dirs()
+                try:
+                    suggested = suggest_model_dirs()
+                except Exception:
+                    suggested = []
                 if suggested:
                     dirs = suggested
 
-            # Phase 1: fast local GGUF header scan (instant UI update)
-            local_models = discover_gguf_models(dirs)
-            # Apply already-cached HF entries with zero network calls first
+                    def _save_suggested() -> None:
+                        if state["closing"] or state["scan_gen"] != gen or state["cfg"].models_dirs:
+                            return
+                        new_cfg = replace(state["cfg"], models_dirs=(str(suggested[0]),), setup_complete=True)
+                        try:
+                            save_config(new_cfg, path=config_path)
+                        except OSError:
+                            pass
+                        state["cfg"] = new_cfg
+                        _update_header_badges()
+
+                    _ui_call(_save_suggested)
+                else:
+                    _ui_call(lambda: _prompt_first_run_folder(gen))
+            try:
+                local_models = discover_gguf_models(dirs)
+            except Exception as exc:
+                err_text = str(exc)
+
+                def _scan_failed() -> None:
+                    if state["scan_gen"] != gen:
+                        return
+                    state["scanning"] = False
+                    _set_status(f"Scan failed: {err_text}", "error")
+                    _update_empty_state(0)
+
+                _ui_call(_scan_failed)
+                return
             cached_models = enrich_models_with_hf(local_models, enabled=False)
+            will_hf = bool(c.hf_lookup and not no_hf and cached_models)
 
             def _apply_local() -> None:
                 if state["scan_gen"] != gen:
                     return
-                state["llama_path"] = lp
-                state["hw"] = hw
                 state["models"] = cached_models
-                _update_header_badges()
-                _refresh_server_pill()
+                state["scanning"] = False
+                state["hf_pending"] = will_hf
                 _recompute_fits()
-                status_var.set(f"Found {len(cached_models)} GGUF model(s).")
+                if will_hf:
+                    _set_status(f"Found {len(cached_models)} GGUF model(s). Checking Hugging Face metadata...", "info")
+                else:
+                    _set_status(f"Found {len(cached_models)} GGUF model(s).", "ok" if cached_models else "warn")
 
-            root.after(0, _apply_local)
+            _ui_call(_apply_local)
+            if will_hf:
+                def _progress(msg: str) -> None:
+                    def _apply_progress() -> None:
+                        if state["scan_gen"] == gen:
+                            _set_status(msg, "info")
 
-            # Phase 2: optional background HF enrichment for uncached models
-            if c.hf_lookup and not no_hf and cached_models:
-                enriched = enrich_models_with_hf(
-                    cached_models,
-                    enabled=True,
-                    on_progress=lambda msg: root.after(0, lambda m=msg: status_var.set(m)),
-                )
+                    _ui_call(_apply_progress)
+
+                try:
+                    enriched = enrich_models_with_hf(cached_models, enabled=True, on_progress=_progress)
+                except Exception:
+                    enriched = cached_models
 
                 def _apply_hf() -> None:
                     if state["scan_gen"] != gen:
                         return
                     state["models"] = enriched
+                    state["hf_pending"] = False
                     _recompute_fits()
-                    status_var.set(f"Ready -- {len(enriched)} GGUF model(s).")
+                    n = len(enriched)
+                    _set_status(f"Ready -- {n} GGUF model(s).", "ok" if n else "warn")
 
-                root.after(0, _apply_hf)
+                _ui_call(_apply_hf)
+
+        def _hw_worker() -> None:
+            try:
+                lp = find_llama_server(c.llama_server_path)
+                hw = detect_hardware(lp)
+            except Exception:
+                lp = None
+                hw = HardwareInfo(0.0, 0.0, 0.0, 0.0)
+
+            def _apply_hw() -> None:
+                if state["scan_gen"] != gen:
+                    return
+                state["llama_path"] = lp
+                state["hw"] = hw
+                was_ready = state["hw_ready"]
+                state["hw_ready"] = True
+                _update_header_badges()
+                _recompute_fits()
+                if not state["scanning"] and not state["hf_pending"]:
+                    if state["models"]:
+                        _set_status(f"Ready -- {len(state['models'])} GGUF model(s).", "ok")
+                    elif not was_ready:
+                        _set_status("No GGUF models found. Use Browse Folder to choose a models folder.", "warn")
+
+            _ui_call(_apply_hw)
+
+        def _worker_finished() -> None:
+            state["scan_workers_left"] = max(0, state["scan_workers_left"] - 1)
+            if state["scan_workers_left"] > 0:
+                return
+            state["scan_inflight"] = False
+            if state["rescan_pending"] and not state["closing"]:
+                state["rescan_pending"] = False
+                _start_background_scan()
+
+        def _run_models() -> None:
+            try:
+                _models_worker()
+            finally:
+                _ui_call(_worker_finished)
+
+        def _run_hw() -> None:
+            try:
+                _hw_worker()
+            finally:
+                _ui_call(_worker_finished)
+
+        threading.Thread(target=_run_models, daemon=True).start()
+        threading.Thread(target=_run_hw, daemon=True).start()
+        _refresh_server_pill()
+
+    def _link_opencode(ctx_override: Optional[int] = None, parent: Any = None) -> None:
+        if state["link_running"] or state["busy"] or state["closing"]:
+            return
+        state["link_running"] = True
+        c: AppConfig = state["cfg"]
+        ctx = ctx_override if ctx_override is not None else _current_ctx()
+        _sync_action_states()
+        _set_status("Linking OpenCode / T3 reusable provider...", "info")
+        try:
+            root.configure(cursor="watch")
+        except tk.TclError:
+            pass
+
+        def _worker() -> None:
+            try:
+                ok, msg = install_opencode_integration(
+                    host=c.default_host,
+                    port=c.default_port,
+                    ctx=ctx,
+                    alias=c.alias,
+                )
+            except Exception as exc:
+                ok, msg = False, str(exc)
+
+            def _done() -> None:
+                state["link_running"] = False
+                if not state["closing"]:
+                    try:
+                        root.configure(cursor="")
+                    except tk.TclError:
+                        pass
+                _update_header_badges()
+                _sync_action_states()
+                _set_status(msg, "ok" if ok else "error")
+                if not ok:
+                    dlg_parent = parent if parent is not None and _widget_alive(parent) else root
+                    messagebox.showerror("OpenCode / T3 Bridge", msg, parent=dlg_parent)
+
+            _ui_call(_done)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _browse_models_folder() -> None:
-        picked = filedialog.askdirectory(title="Select folder containing GGUF models")
-        if not picked:
-            return
-        resolved = str(Path(picked).expanduser().resolve())
-        new_cfg = replace(state["cfg"], models_dirs=(resolved,), setup_complete=True)
-        save_config(new_cfg, path=config_path)
-        state["cfg"] = new_cfg
-        _start_background_scan()
-
-    def _link_opencode() -> None:
-        c: AppConfig = state["cfg"]
-        ok, msg = install_opencode_integration(
-            host=c.default_host,
-            port=c.default_port,
-            ctx=_current_ctx(),
-            alias=c.alias,
-        )
-        _update_header_badges()
-        status_var.set(msg)
-        if ok:
-            messagebox.showinfo("OpenCode / T3 Bridge", msg, parent=root)
-        else:
-            messagebox.showerror("OpenCode / T3 Bridge", msg, parent=root)
-
     def _launch_selected(_event: Any = None) -> None:
-        if state["busy"]:
+        if state["busy"] or state["closing"] or state["link_running"]:
             return
         meta = _get_selected_meta()
         if meta is None:
-            status_var.set("Select a model from the table first.")
+            _set_status("Select a model from the table first.", "warn")
+            return
+        if not state["hw_ready"]:
+            _set_status("Still detecting hardware; try launching again in a moment.", "warn")
+            return
+        ctx, ctx_err = _ctx_state()
+        if ctx_err:
+            ctx_hint_label.configure(text=ctx_err, fg=RED)
+            _set_status(ctx_err, "error")
+            return
+        ctx_hint_label.configure(text="")
+        valid_gpu, gpu_override = parse_gpu_layers_text(gpu_var.get())
+        if not valid_gpu:
+            _set_status("Invalid GPU layers. Use 'Auto' or a non-negative integer.", "error")
             return
         lp: Optional[Path] = state["llama_path"]
         if lp is None:
+            _set_status("llama-server not found. Set the binary path in Settings.", "error")
             messagebox.showerror(
                 "llama-server not found",
                 "Could not find llama-server. Install llama.cpp or LM Studio, or set the binary path in Settings.",
                 parent=root,
             )
             return
-
-        ctx = _current_ctx()
         ctx_var.set(format_ctx_short(ctx))
         c: AppConfig = state["cfg"]
-        fit = estimate_fit(meta, state["hw"], context_length=ctx)
+        fit = state["fit_by_path"].get(str(meta.path))
+        if fit is None:
+            fit = estimate_fit(meta, state["hw"], context_length=ctx)
+        ngl = fit.recommended_gpu_layers if gpu_override is None else gpu_override
         use_fa = bool(flash_var.get())
-
-        state["busy"] = True
-        launch_btn.configure(state="disabled", text="Starting...")
-        status_var.set(f"Starting '{meta.display_name}' (ctx={ctx}, ngl={fit.recommended_gpu_layers})...")
+        extra_args = tuple(c.extra_server_args)
+        _set_busy(True)
+        launch_btn.configure(text="Starting...")
+        fa_text = ", flash-attn" if use_fa else ""
+        _set_status(f"Starting '{meta.display_name}' (ctx={ctx}, ngl={ngl}{fa_text})...", "info")
 
         def _worker() -> None:
             try:
@@ -585,80 +1490,209 @@ def launch_gui(
                     meta.path,
                     meta.display_name,
                     ctx=ctx,
-                    gpu_layers=fit.recommended_gpu_layers,
+                    gpu_layers=ngl,
                     host=c.default_host,
                     port=c.default_port,
                     alias=c.alias,
                     flash_attn=use_fa,
                     wait_ready_seconds=45.0,
+                    extra_args=extra_args,
                 )
-                new_cfg = replace(c, default_ctx=ctx, last_model=str(meta.path), setup_complete=True)
-                try:
-                    save_config(new_cfg, path=config_path)
-                except OSError:
-                    pass
                 sync_msg = ""
-                if new_cfg.sync_opencode:
-                    synced, smsg = sync_opencode_config(
-                        meta.display_name,
-                        ctx=ctx,
-                        alias=new_cfg.alias,
-                        host=new_cfg.default_host,
-                        port=new_cfg.default_port,
-                    )
-                    if synced:
-                        sync_msg = f"  |  {smsg}"
+                if c.sync_opencode:
+                    try:
+                        synced, smsg = sync_opencode_config(
+                            meta.display_name,
+                            ctx=ctx,
+                            alias=c.alias,
+                            host=c.default_host,
+                            port=c.default_port,
+                        )
+                        if synced:
+                            sync_msg = f"  |  {smsg}"
+                    except Exception as exc:
+                        sync_msg = f"  |  OpenCode sync error: {exc}"
 
                 def _done_ok() -> None:
+                    if state["closing"]:
+                        return
+                    latest_cfg = state["cfg"]
+                    new_cfg = replace(
+                        latest_cfg,
+                        default_ctx=ctx,
+                        last_model=str(meta.path),
+                        setup_complete=True,
+                    )
+                    save_warn = ""
+                    try:
+                        save_config(new_cfg, path=config_path)
+                    except OSError as exc:
+                        save_warn = f"  |  config save failed: {exc}"
                     state["cfg"] = new_cfg
-                    state["busy"] = False
-                    launch_btn.configure(state="normal", text="Launch Model")
-                    _refresh_server_pill()
+                    state["last_log_path"] = handle.log_path
+                    _apply_server_status(
+                        {
+                            "running": True,
+                            "ready": handle.ready,
+                            "health": "ok" if handle.ready else "loading",
+                            "host": handle.host,
+                            "port": handle.port,
+                            "model_name": handle.model_name,
+                            "pid": handle.pid,
+                            "log_path": handle.log_path,
+                            "alias": handle.alias,
+                            "ctx": handle.ctx,
+                            "gpu_layers": handle.gpu_layers,
+                            "model_path": handle.model_path,
+                        }
+                    )
+                    _set_busy(False)
+                    launch_btn.configure(text="Launch Model")
                     _refresh_table()
                     tag = "Ready" if handle.ready else "Loading"
-                    status_var.set(
-                        f"{tag}: http://{handle.host}:{handle.port}/v1  (model '{handle.alias}', PID {handle.pid}){sync_msg}"
+                    kind = "ok" if handle.ready else "info"
+                    _set_status(
+                        f"{tag}: http://{handle.host}:{handle.port}/v1  (model '{handle.alias}', PID {handle.pid}){sync_msg}{save_warn}",
+                        kind,
                     )
 
-                root.after(0, _done_ok)
+                _ui_call(_done_ok)
             except Exception as exc:
                 err_text = str(exc)
 
                 def _done_err() -> None:
-                    state["busy"] = False
-                    launch_btn.configure(state="normal", text="Launch Model")
-                    _refresh_server_pill()
-                    status_var.set(f"Launch failed: {err_text.splitlines()[0]}")
+                    if state["closing"]:
+                        return
+                    _apply_server_status(
+                        {
+                            "running": False,
+                            "ready": False,
+                            "health": "unreachable",
+                            "host": c.default_host,
+                            "port": c.default_port,
+                        }
+                    )
+                    _set_busy(False)
+                    launch_btn.configure(text="Launch Model")
+                    lines = err_text.splitlines()
+                    first = lines[0] if lines else "Unknown error"
+                    _set_status(f"Launch failed: {first}", "error")
                     messagebox.showerror("Launch Failed", err_text, parent=root)
+                    _refresh_server_pill()
 
-                root.after(0, _done_err)
+                _ui_call(_done_err)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _stop_running() -> None:
+    def _stop_running(stop_all: bool = False) -> None:
+        if state["busy"] or state["closing"]:
+            return
         c: AppConfig = state["cfg"]
-        stopped = stop_server(host=c.default_host, port=c.default_port, stop_all_llama_servers=False)
-        _refresh_server_pill()
-        if stopped:
-            status_var.set(f"Stopped llama-server (PID {', '.join(str(p) for p in stopped)}).")
-        else:
-            status_var.set("No tracked llama-server running.")
+        _set_busy(True)
+        _set_status(
+            "Stopping all llama-server processes..." if stop_all else "Stopping tracked llama-server...",
+            "info",
+        )
 
-    def _open_web_ui() -> None:
-        c: AppConfig = state["cfg"]
-        webbrowser.open_new_tab(f"http://{c.default_host}:{c.default_port}")
+        def _worker() -> None:
+            try:
+                stopped = stop_server(
+                    host=c.default_host,
+                    port=c.default_port,
+                    stop_all_llama_servers=stop_all,
+                )
+                err_text = None
+            except Exception as exc:
+                stopped = []
+                err_text = str(exc)
+
+            def _done() -> None:
+                if err_text:
+                    _set_busy(False)
+                    _set_status(f"Stop failed: {err_text}", "error")
+                    _refresh_server_pill()
+                    return
+                if stopped or stop_all:
+                    _apply_server_status(
+                        {
+                            "running": False,
+                            "ready": False,
+                            "health": "unreachable",
+                            "host": c.default_host,
+                            "port": c.default_port,
+                        }
+                    )
+                _set_busy(False)
+                if stopped:
+                    _set_status(f"Stopped llama-server (PID {', '.join(str(p) for p in stopped)}).", "ok")
+                elif stop_all:
+                    _set_status("Stopped any running llama-server processes.", "ok")
+                else:
+                    _set_status("No tracked llama-server running.", "warn")
+                _refresh_server_pill()
+                if not stopped and not stop_all and state["server_status"].get("running"):
+                    if messagebox.askyesno(
+                        "Stop Server",
+                        "No tracked llama-server was stopped, but a server is responding.\n"
+                        "Stop ALL llama-server processes on this machine?",
+                        parent=root,
+                    ):
+                        _stop_running(True)
+
+            _ui_call(_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _open_settings_dialog() -> None:
+        if state["busy"] or state["closing"] or state["link_running"]:
+            return
+        existing_win = state.get("settings_win")
+        if existing_win is not None and _widget_alive(existing_win):
+            try:
+                existing_win.deiconify()
+                existing_win.lift()
+                existing_win.focus_set()
+            except tk.TclError:
+                pass
+            return
         c: AppConfig = state["cfg"]
         win = tk.Toplevel(root)
         win.title("GGUF-Run Settings")
         win.configure(bg=BG_CARD)
-        win.geometry("560x420")
+        win.geometry(f"{int(640 * dpi)}x{int(560 * dpi)}")
+        win.minsize(int(540 * dpi), int(480 * dpi))
         win.transient(root)
         win.grab_set()
+        state["settings_win"] = win
 
-        frame = tk.Frame(win, bg=BG_CARD, padx=16, pady=14)
+        def _close_settings() -> None:
+            state["settings_win"] = None
+            try:
+                win.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", _close_settings)
+        win.bind("<Escape>", lambda _e: _close_settings())
+        win.bind("<Control-s>", lambda _e: _save_and_close())
+
+        frame = tk.Frame(win, bg=BG_CARD, padx=18, pady=16)
         frame.pack(fill="both", expand=True)
+        tk.Label(frame, text="Settings", bg=BG_CARD, fg=FG_TEXT, font=(base_family, 13, "bold"), anchor="w").pack(fill="x")
+        tk.Label(
+            frame,
+            text=f"Config: {config_path or 'default'}",
+            bg=BG_CARD,
+            fg=FG_DIM,
+            font=small_font,
+            anchor="w",
+        ).pack(fill="x", pady=(2, 10))
+        fields_frame = tk.Frame(frame, bg=BG_CARD)
+        fields_frame.pack(fill="both", expand=True)
 
         dirs_var = tk.StringVar(value="; ".join(c.models_dirs))
         exe_var = tk.StringVar(value=c.llama_server_path or "")
@@ -666,16 +1700,31 @@ def launch_gui(
         host_var = tk.StringVar(value=c.default_host)
         port_var = tk.StringVar(value=str(c.default_port))
         alias_var = tk.StringVar(value=c.alias)
+        extra_var = tk.StringVar(
+            value=" ".join(f'"{arg}"' if " " in arg else arg for arg in c.extra_server_args)
+        )
         oc_var = tk.BooleanVar(value=c.sync_opencode)
         hf_var = tk.BooleanVar(value=c.hf_lookup)
 
         def _row(label: str, var: tk.StringVar, browse_cmd: Any = None) -> None:
-            r = tk.Frame(frame, bg=BG_CARD)
-            r.pack(fill="x", pady=4)
-            tk.Label(r, text=label, bg=BG_CARD, fg=FG_MUTED, width=18, anchor="w", font=("Segoe UI", 9)).pack(side="left")
-            tk.Entry(r, textvariable=var, bg=BG_INPUT, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True, ipady=4)
+            row = tk.Frame(fields_frame, bg=BG_CARD)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text=label, bg=BG_CARD, fg=FG_MUTED, width=18, anchor="w", font=meta_font).pack(side="left")
+            entry = tk.Entry(
+                row,
+                textvariable=var,
+                bg=BG_INPUT,
+                fg=FG_TEXT,
+                insertbackground=FG_TEXT,
+                relief="flat",
+                font=meta_font,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=ACCENT,
+            )
+            entry.pack(side="left", fill="x", expand=True, ipady=4)
             if browse_cmd is not None:
-                _btn(r, "...", browse_cmd).pack(side="left", padx=(6, 0))
+                _btn(row, "...", browse_cmd, kind="secondary", padx=8, pady=2).pack(side="left", padx=(6, 0))
 
         _row("Models folder(s)", dirs_var, lambda: _pick_dir_into(dirs_var, win))
         _row("llama-server (auto)", exe_var, lambda: _pick_file_into(exe_var, win))
@@ -683,60 +1732,118 @@ def launch_gui(
         _row("Bind host", host_var)
         _row("Bind port", port_var)
         _row("Model alias", alias_var)
+        _row("Extra server args", extra_var)
+        tk.Label(
+            fields_frame,
+            text="Separate folders with ';'. Extra args example: --parallel 2",
+            bg=BG_CARD,
+            fg=FG_DIM,
+            font=small_font,
+            anchor="w",
+        ).pack(fill="x", pady=(0, 6))
 
-        checks = tk.Frame(frame, bg=BG_CARD)
-        checks.pack(fill="x", pady=(10, 6))
-        tk.Checkbutton(
-            checks, text="Auto-sync OpenCode / T3 Code on launch", variable=oc_var,
-            bg=BG_CARD, fg=FG_TEXT, selectcolor=BG_INPUT, activebackground=BG_CARD, activeforeground=FG_TEXT,
-        ).pack(anchor="w")
-        tk.Checkbutton(
-            checks, text="Look up model types on Hugging Face (cached)", variable=hf_var,
-            bg=BG_CARD, fg=FG_TEXT, selectcolor=BG_INPUT, activebackground=BG_CARD, activeforeground=FG_TEXT,
-        ).pack(anchor="w")
+        checks = tk.Frame(fields_frame, bg=BG_CARD)
+        checks.pack(fill="x", pady=(4, 2))
+        for text, var in (
+            ("Auto-sync OpenCode / T3 Code on launch", oc_var),
+            ("Look up model types on Hugging Face (cached)", hf_var),
+        ):
+            tk.Checkbutton(
+                checks,
+                text=text,
+                variable=var,
+                bg=BG_CARD,
+                fg=FG_TEXT,
+                selectcolor=BG_INPUT,
+                activebackground=BG_CARD,
+                activeforeground=FG_TEXT,
+                highlightthickness=1,
+                highlightbackground=BG_CARD,
+                highlightcolor=ACCENT,
+                takefocus=1,
+                cursor="hand2",
+                font=meta_font,
+            ).pack(anchor="w", pady=1)
 
         def _clear_hf_cache() -> None:
             p = default_hf_cache_path()
             try:
                 if p.is_file():
                     p.unlink()
-                status_var.set("Cleared Hugging Face cache.")
+                _set_status("Cleared Hugging Face cache.", "ok")
             except OSError as exc:
                 messagebox.showerror("Error", str(exc), parent=win)
+
+        def _link_from_settings() -> None:
+            parsed = parse_ctx_text(dctx_var.get())
+            _link_opencode(parsed, parent=win)
 
         def _save_and_close() -> None:
             parsed_ctx = parse_ctx_text(dctx_var.get())
             if parsed_ctx is None:
                 messagebox.showerror("Invalid Context", "Context must be >= 512 (e.g. 16384 or 32k).", parent=win)
                 return
-            if not port_var.get().strip().isdigit() or not (1 <= int(port_var.get().strip()) <= 65535):
+            port_text = port_var.get().strip()
+            if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
                 messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
                 return
-            dirs_list = [d.strip() for d in dirs_var.get().split(";") if d.strip()]
+            dirs_list: list[str] = []
+            for raw_dir in dirs_var.get().split(";"):
+                cleaned = raw_dir.strip().strip('"')
+                if not cleaned:
+                    continue
+                candidate = Path(cleaned).expanduser()
+                if not candidate.is_dir():
+                    messagebox.showerror("Invalid Models Folder", f"Folder not found:\n{candidate}", parent=win)
+                    return
+                dirs_list.append(str(candidate.resolve()))
+            exe_text = exe_var.get().strip().strip('"') or None
+            if exe_text is not None and not Path(exe_text).expanduser().is_file():
+                messagebox.showerror("Invalid llama-server", f"File not found:\n{exe_text}", parent=win)
+                return
+            extra_parts, extra_err = parse_extra_args_text(extra_var.get())
+            if extra_parts is None:
+                messagebox.showerror("Invalid Extra Args", extra_err or "Check quoting in extra server args.", parent=win)
+                return
             new_cfg = replace(
                 state["cfg"],
-                models_dirs=tuple(dirs_list),
-                llama_server_path=exe_var.get().strip() or None,
+                models_dirs=tuple(dict.fromkeys(dirs_list)),
+                llama_server_path=str(Path(exe_text).expanduser().resolve()) if exe_text else None,
                 default_ctx=parsed_ctx,
                 default_host=host_var.get().strip() or "127.0.0.1",
-                default_port=int(port_var.get().strip()),
+                default_port=int(port_text),
                 alias=alias_var.get().strip() or "local-model",
                 sync_opencode=bool(oc_var.get()),
                 hf_lookup=bool(hf_var.get()),
                 setup_complete=bool(dirs_list),
+                extra_server_args=tuple(extra_parts),
             )
-            save_config(new_cfg, path=config_path)
+            try:
+                save_config(new_cfg, path=config_path)
+            except OSError as exc:
+                messagebox.showerror("Save Failed", str(exc), parent=win)
+                return
             state["cfg"] = new_cfg
             ctx_var.set(format_ctx_short(new_cfg.default_ctx))
-            win.destroy()
+            ctx_hint_label.configure(text="")
+            _close_settings()
+            _update_header_badges()
             _start_background_scan()
 
         btns = tk.Frame(frame, bg=BG_CARD)
-        btns.pack(fill="x", pady=(14, 0))
-        _btn(btns, "Clear HF Cache", _clear_hf_cache).pack(side="left")
-        _btn(btns, "Link OpenCode / T3", _link_opencode).pack(side="left", padx=(6, 0))
-        _btn(btns, "Save", _save_and_close, primary=True).pack(side="right")
-        _btn(btns, "Cancel", win.destroy).pack(side="right", padx=(0, 6))
+        btns.pack(fill="x", pady=(12, 0))
+        _btn(btns, "Clear HF Cache", _clear_hf_cache, kind="secondary").pack(side="left")
+        _btn(btns, "Link OpenCode / T3", _link_from_settings, kind="secondary").pack(side="left", padx=(6, 0))
+        _btn(btns, "Save", _save_and_close, kind="primary").pack(side="right")
+        _btn(btns, "Cancel", _close_settings, kind="quiet").pack(side="right", padx=(0, 6))
+        tk.Label(
+            frame,
+            text="Esc Cancel  |  Ctrl+S Save",
+            bg=BG_CARD,
+            fg=FG_DIM,
+            font=small_font,
+            anchor="e",
+        ).pack(fill="x", pady=(6, 0))
 
     def _pick_dir_into(var: tk.StringVar, parent: tk.Toplevel) -> None:
         picked = filedialog.askdirectory(title="Select GGUF models folder", parent=parent)
@@ -748,27 +1855,115 @@ def launch_gui(
         if picked:
             var.set(str(Path(picked).expanduser().resolve()))
 
-    # Bindings
-    search_var.trace_add("write", lambda *_a: _refresh_table())
-    ctx_entry.bind("<Return>", lambda _e: _recompute_fits())
-    tree.bind("<<TreeviewSelect>>", _on_select)
-    tree.bind("<Double-1>", _launch_selected)
-    root.bind("<Control-f>", lambda _e: (search_entry.focus_set(), "break"))
+    def _debounce_search() -> None:
+        aid = state.get("search_after_id")
+        if aid is not None:
+            try:
+                root.after_cancel(aid)
+            except tk.TclError:
+                pass
 
-    # First-run setup prompt if no models folder yet
-    def _post_init() -> None:
-        _update_header_badges()
+        def _flush() -> None:
+            state["search_after_id"] = None
+            if _alive():
+                _refresh_table()
+
+        state["search_after_id"] = root.after(120, _flush)
+
+    def _poll_status_tick() -> None:
+        if state["closing"] or not _alive():
+            return
         _refresh_server_pill()
-        if not state["cfg"].models_dirs:
-            suggested = suggest_model_dirs()
-            if suggested:
-                new_cfg = replace(state["cfg"], models_dirs=(str(suggested[0].resolve()),), setup_complete=True)
-                save_config(new_cfg, path=config_path)
-                state["cfg"] = new_cfg
-            else:
-                _browse_models_folder()
+        try:
+            state["status_poll_id"] = root.after(2500, _poll_status_tick)
+        except tk.TclError:
+            pass
+
+    def _focus_search(_event: Any = None) -> str:
+        search_entry.focus_set()
+        search_entry.select_range(0, "end")
+        return "break"
+
+    def _clear_search(_event: Any = None) -> str:
+        search_var.set("")
+        return "break"
+
+    def _on_close() -> None:
+        if state["closing"]:
+            return
+        if state["busy"]:
+            if not messagebox.askyesno(
+                "Quit GGUF-Run",
+                "A server operation is in progress. Quit anyway?",
+                parent=root,
+            ):
                 return
+        state["closing"] = True
+        try:
+            geom = root.winfo_geometry()
+            if geom and geom != "1x1+0+0":
+                new_cfg = replace(state["cfg"], window_geometry=geom)
+                try:
+                    save_config(new_cfg, path=config_path)
+                except OSError:
+                    pass
+                state["cfg"] = new_cfg
+        except tk.TclError:
+            pass
+        for key in ("status_poll_id", "search_after_id", "log_after_id"):
+            aid = state.get(key)
+            if aid is not None:
+                try:
+                    root.after_cancel(aid)
+                except tk.TclError:
+                    pass
+                state[key] = None
+        log_win = state.get("log_window")
+        state["log_window"] = None
+        if log_win is not None:
+            try:
+                log_win.destroy()
+            except tk.TclError:
+                pass
+        settings_win = state.get("settings_win")
+        state["settings_win"] = None
+        if settings_win is not None:
+            try:
+                settings_win.destroy()
+            except tk.TclError:
+                pass
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+    search_var.trace_add("write", lambda *_a: _debounce_search())
+    ctx_entry.bind("<Return>", lambda _e: _commit_ctx())
+    gpu_entry.bind("<Return>", lambda _e: _launch_selected())
+    tree.bind("<<TreeviewSelect>>", _on_select)
+    tree.bind("<Double-1>", lambda _e: _launch_selected())
+    tree.bind("<Return>", lambda _e: _launch_selected())
+    search_entry.bind("<Escape>", _clear_search)
+    root.bind("<Control-f>", _focus_search)
+    root.bind("<F5>", lambda _e: _start_background_scan() if not state["busy"] else None)
+    root.bind("<Control-r>", lambda _e: _start_background_scan() if not state["busy"] else None)
+    root.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def _post_init() -> None:
+        if not _alive():
+            return
+        _update_header_badges()
+        _sync_action_states()
+        _refresh_server_pill()
         _start_background_scan()
+        try:
+            state["status_poll_id"] = root.after(2500, _poll_status_tick)
+        except tk.TclError:
+            pass
+        try:
+            search_entry.focus_set()
+        except tk.TclError:
+            pass
 
     root.after(10, _post_init)
     root.mainloop()

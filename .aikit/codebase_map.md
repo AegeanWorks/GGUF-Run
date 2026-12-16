@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `23`
-- **Total Classes**: `15`
-- **Total Top-Level Functions**: `105`
-- **Total Class Methods**: `43`
-- **Total Source Lines**: `5353`
+- **Total Python Modules**: `24`
+- **Total Classes**: `18`
+- **Total Top-Level Functions**: `126`
+- **Total Class Methods**: `61`
+- **Total Source Lines**: `7228`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`23` module(s))
+- **Indexed**: python (`24` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -47,7 +47,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `936` lines
+**Size**: `935` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -71,13 +71,22 @@
 ### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
 > *Optional auto-detected and one-click client config sync (OpenCode / T3 Code).*
 
-**Size**: `284` lines
+**Size**: `461` lines
 
 **Functions:**
 - `def default_opencode_config_path()`
+- `def _strip_jsonc(text)` - *Remove // and /* */ comments and trailing commas outside JSON strings.*
+- `def _read_json_config(target)` - *Load JSON or JSONC object config; returns (cfg, status, error_message).*
+- `def _provider_containers(cfg)`
+- `def _provider_options(prov_val)`
+- `def _find_alias_providers(cfg, alias)`
 - `def _find_alias_provider(cfg, alias)`
 - `def get_opencode_integration_status(alias, config_path)` - *Inspect whether OpenCode has a reusable local-model provider configured.*
+- `def _reload_opencode_client_detail()`
 - `def _reload_opencode_client()`
+- `def _reload_suffix(reloaded, detail)`
+- `def _update_alias_entry(prov_val, entry, *, alias, base_url, ctx, model_name, set_base_url)`
+- `def _backup_config(target)`
 - `def install_opencode_integration(*, host, port, ctx, alias, model_name, provider_key, config_path, reload_client)` - *Install or update a single reusable OpenCode/T3 local provider entry.*
 - `def sync_opencode_config(model_name, ctx, alias, *, host, port, config_path, reload_client)` - *Update OpenCode's reusable local model entry (UTF-8, no BOM) if present.*
 
@@ -86,7 +95,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `137` lines
+**Size**: `152` lines
 
 **Classes:**
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
@@ -105,14 +114,16 @@
 ### [`gguf_run/discovery.py`](gguf_run/discovery.py)
 > *Auto-discovery for llama-server binaries and local GGUF model files.*
 
-**Size**: `188` lines
+**Size**: `235` lines
 
 **Functions:**
 - `def _binary_name()`
 - `def _backend_priority(path)` - *Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version.*
 - `def find_llama_server(configured_path)` - *Locate the best available llama-server executable on this machine.*
 - `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or incomplete/secondary shard).*
-- `def _iter_gguf_files(directory)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
+- `def _iter_gguf_files(directory, max_files)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
+- `def clear_metadata_cache()`
+- `def _read_metadata_cached(path)`
 - `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and subfolders.*
 - `def suggest_model_dirs()` - *Return existing common directories on this machine that contain GGUF files.*
 
@@ -164,11 +175,21 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `775` lines
+**Size**: `1970` lines
+
+**Classes:**
+- `class ModelRow`
 
 **Functions:**
 - `def format_ctx_short(tokens)`
 - `def parse_ctx_text(raw)`
+- `def resolve_ctx_text(raw, default_ctx)`
+- `def parse_gpu_layers_text(raw)`
+- `def parse_extra_args_text(raw)`
+- `def _pending_fit(meta)`
+- `def build_model_rows(rows, *, query, type_filter, sort_col, sort_rev, last_model)` - *Filter, sort, and label model rows without any Tk dependency.*
+- `def read_log_tail(path, max_lines, max_bytes)`
+- `def _enable_dpi_awareness()`
 - `def launch_gui(*, config_path, models_dirs_override, llama_server_override, no_hf)` - *Launch the native desktop GUI. Returns exit code (0 on clean close).*
 
 ---
@@ -197,7 +218,7 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `261` lines
+**Size**: `266` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
@@ -220,7 +241,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `401` lines
+**Size**: `406` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -234,7 +255,7 @@
 - `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid)`
 - `def stop_server(host, port, state_path, stop_all_llama_servers)` - *Stop the tracked llama-server (and optionally any stray llama-server processes).*
-- `def get_server_status(host, port, state_path)` - *Return a status dictionary for the currently running llama-server.*
+- `def get_server_status(host, port, state_path, *, health_timeout)` - *Return a status dictionary for the currently running llama-server.*
 - `def _tail_log(log_path, max_lines, max_bytes)`
 - `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds, flash_attn, extra_args)` - *Launch llama-server detached and wait for /health readiness.*
 
@@ -243,7 +264,7 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `467` lines
+**Size**: `480` lines
 
 **Functions:**
 - `def _on_off(flag)`
@@ -257,9 +278,10 @@
 ### [`gguf_run/tui.py`](gguf_run/tui.py)
 > *Zero-dependency terminal UI helpers: ASCII art banner, ANSI styling, and in-place redraw.*
 
-**Size**: `149` lines
+**Size**: `167` lines
 
 **Functions:**
+- `def reset_vt_cache()` - *Reset the cached Windows VT capability probe.*
 - `def _enable_windows_vt()`
 - `def is_tty()`
 - `def colors_enabled()`
@@ -290,7 +312,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `151` lines
+**Size**: `165` lines
 
 **Classes:**
 - `class TestCli`
@@ -301,13 +323,14 @@
   - Method `.test_table_columns_align_across_exact_and_estimated_vram()`
   - Method `.test_browse_option_auto_continues_immediately()`
   - Method `.test_gui_helper_ctx_parsing()`
+  - Method `.test_setup_opencode_uses_explicit_ctx_flag()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `151` lines
+**Size**: `293` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -317,6 +340,11 @@
   - Method `.test_config_roundtrip_utf8_no_bom()`
   - Method `.test_opencode_sync_updates_alias_without_bom()`
   - Method `.test_install_opencode_integration_creates_and_preserves_providers()`
+  - Method `.test_config_extra_fields_roundtrip_and_validation()`
+  - Method `.test_opencode_sync_supports_jsonc_and_singular_provider_schema()`
+  - Method `.test_opencode_status_reports_invalid_json_and_unsupported_schema()`
+  - Method `.test_opencode_sync_updates_duplicate_aliases_and_skips_noop_writes()`
+  - Method `.test_opencode_reload_failure_is_reported_in_message()`
 
 ---
 
@@ -348,6 +376,33 @@
 **Functions:**
 - `def _pack_gguf_str(text)`
 - `def build_synthetic_gguf(kv_items, pad_bytes)` - *Build a valid minimal GGUF v3 binary payload for testing.*
+
+---
+
+### [`tests/test_gui_tui.py`](tests/test_gui_tui.py)
+> *Headless unit tests for GUI pure logic and TUI rendering/color helpers.*
+
+**Size**: `245` lines
+
+**Classes:**
+- `class TestGuiPureLogic`
+  - Method `.test_ctx_parsing_resolve_and_format()`
+  - Method `.test_build_model_rows_filter_sort_and_labels()`
+  - Method `.test_parse_gpu_layers_and_extra_args()`
+  - Method `.test_read_log_tail()`
+- `class TestTuiHelpers`
+  - Method `.setUp()`
+  - Method `.tearDown()`
+  - Method `.test_visible_len_strips_ansi()`
+  - Method `.test_render_box_aligns_with_ansi_colored_content()`
+  - Method `.test_paint_fit_and_type_mapping()`
+  - Method `.test_colors_enabled_respects_tty_no_color_and_windows_vt()`
+  - Method `.test_enable_windows_vt_sets_flag_on_success_and_failure()`
+  - Method `.test_clear_screen_is_safe_headless_and_swallows_windows_errors()`
+
+**Functions:**
+- `def _meta(path, name, *, model_type, quant, size_gb)`
+- `def _fit(gb, *, status, max_ctx, exact)`
 
 ---
 

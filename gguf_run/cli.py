@@ -422,6 +422,18 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
     alias = args.alias or cfg.alias
+    ctx = cfg.default_ctx
+    if args.ctx:
+        parsed_ctx = parse_context_value(args.ctx)
+        if parsed_ctx is None:
+            print(
+                f"Error: Invalid --ctx '{args.ctx}'. "
+                "Why: context must be >= 512 tokens (e.g. 8192 or 16k). "
+                "Fix: pass a valid integer or '<N>k'.",
+                file=sys.stderr,
+            )
+            return 2
+        ctx = parsed_ctx
 
     if args.status:
         status = get_server_status(host=host, port=port)
@@ -484,24 +496,11 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         ok, msg = install_opencode_integration(
             host=host,
             port=port,
-            ctx=cfg.default_ctx,
+            ctx=ctx,
             alias=alias,
         )
         print(msg if ok else f"Error: {msg}", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
-
-    ctx = cfg.default_ctx
-    if args.ctx:
-        parsed_ctx = parse_context_value(args.ctx)
-        if parsed_ctx is None:
-            print(
-                f"Error: Invalid --ctx '{args.ctx}'. "
-                "Why: context must be >= 512 tokens (e.g. 8192 or 16k). "
-                "Fix: pass a valid integer or '<N>k'.",
-                file=sys.stderr,
-            )
-            return 2
-        ctx = parsed_ctx
 
     dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
     if args.models_dirs and args.save_dir:

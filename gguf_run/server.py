@@ -213,6 +213,8 @@ def get_server_status(
     host: str = "127.0.0.1",
     port: int = 8080,
     state_path: Optional[Path] = None,
+    *,
+    health_timeout: float = 1.5,
 ) -> dict[str, Any]:
     """Return a status dictionary for the currently running llama-server."""
     target_state = state_path or default_state_path()
@@ -224,10 +226,13 @@ def get_server_status(
         if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535
         else port
     )
-    ready, health_text = check_health(eff_host, eff_port)
+    ready, health_text = check_health(eff_host, eff_port, timeout=health_timeout)
     raw_pid = state.get("pid") if state else None
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
-    alive = _is_pid_running(pid, require_llama_server=True) if pid is not None else False
+    if ready or health_text == "loading":
+        alive = pid is not None
+    else:
+        alive = _is_pid_running(pid, require_llama_server=True) if pid is not None else False
     return {
         "running": alive or ready or health_text == "loading",
         "ready": ready,

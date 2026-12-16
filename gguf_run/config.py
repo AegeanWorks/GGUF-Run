@@ -6,9 +6,12 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any, Optional
+
+_GEOMETRY_RE = re.compile(r"^\d+x\d+(?:[+-]\d+[+-]\d+)?$")
 
 
 def default_config_dir() -> Path:
@@ -72,10 +75,13 @@ class AppConfig:
     sync_opencode: bool = True
     hf_lookup: bool = True
     setup_complete: bool = False
+    extra_server_args: tuple[str, ...] = field(default_factory=tuple)
+    window_geometry: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["models_dirs"] = list(self.models_dirs)
+        data["extra_server_args"] = list(self.extra_server_args)
         return data
 
     @classmethod
@@ -101,6 +107,13 @@ class AppConfig:
         sync_oc = raw.get("sync_opencode")
         hf_lookup = raw.get("hf_lookup")
         setup_done = raw.get("setup_complete")
+        extra_raw = raw.get("extra_server_args")
+        extra_args: list[str] = []
+        if isinstance(extra_raw, list):
+            for item in extra_raw:
+                if isinstance(item, str) and item.strip():
+                    extra_args.append(item.strip())
+        geom = raw.get("window_geometry")
 
         return cls(
             models_dirs=tuple(dirs),
@@ -113,6 +126,8 @@ class AppConfig:
             sync_opencode=sync_oc if isinstance(sync_oc, bool) else True,
             hf_lookup=hf_lookup if isinstance(hf_lookup, bool) else True,
             setup_complete=setup_done if isinstance(setup_done, bool) else bool(dirs),
+            extra_server_args=tuple(extra_args),
+            window_geometry=geom if isinstance(geom, str) and _GEOMETRY_RE.match(geom) else None,
         )
 
 

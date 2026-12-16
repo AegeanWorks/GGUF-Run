@@ -146,6 +146,20 @@ class TestCli(unittest.TestCase):
         self.assertIsNone(parse_ctx_text("100"))
         self.assertEqual(format_ctx_short(32768), "32k")
 
+    def test_setup_opencode_uses_explicit_ctx_flag(self) -> None:
+        cfg_file = self.tmp_dir / "config.json"
+        stdout = io.StringIO()
+        with (
+            patch("gguf_run.cli.install_opencode_integration", return_value=(True, "installed")) as mock_install,
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = main(["--config", str(cfg_file), "--setup-opencode", "--ctx", "32k", "--port", "9090"])
+        self.assertEqual(code, 0)
+        self.assertIn("installed", stdout.getvalue())
+        kwargs = mock_install.call_args.kwargs
+        self.assertEqual(kwargs["ctx"], 32768)
+        self.assertEqual(kwargs["port"], 9090)
+
 
 if __name__ == "__main__":
     unittest.main()

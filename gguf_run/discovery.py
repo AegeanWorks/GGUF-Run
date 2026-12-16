@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
+import threading
 from typing import Iterable, Optional
 
 from gguf_run.gguf_meta import GgufMetadata, read_gguf_metadata
 
 _MULTIPART_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _MMPROJ_RE = re.compile(r"(^|[-_.])mmproj([-_.]|$)", re.IGNORECASE)
+_METADATA_CACHE: dict[tuple[str, int, int], GgufMetadata] = {}
+_METADATA_CACHE_LOCK = threading.Lock()
+_METADATA_CACHE_LIMIT = 4096
+_HEADER_WORKERS = 8
+_SUGGEST_SCAN_BUDGET = 2000
 
 
 def _binary_name() -> str:
@@ -111,9 +118,10 @@ def is_runnable_gguf(path: Path) -> bool:
     return True
 
 
-def _iter_gguf_files(directory: Path) -> Iterable[Path]:
+def _iter_gguf_files(directory: Path, max_files: Optional[int] = None) -> Iterable[Path]:
     """Walk directory and all subfolders (following symlinks safely) for .gguf files."""
     visited_dirs: set[Path] = set()
+    seen_files = 0
     for root, dirnames, filenames in os.walk(directory, followlinks=True):
         root_path = Path(root)
         try:
@@ -128,12 +136,38 @@ def _iter_gguf_files(directory: Path) -> Iterable[Path]:
         for fname in sorted(filenames):
             if fname.lower().endswith(".gguf"):
                 yield root_path / fname
+                seen_files += 1
+                if max_files is not None and seen_files >= max_files:
+                    return
+
+
+def clear_metadata_cache() -> None:
+    with _METADATA_CACHE_LOCK:
+        _METADATA_CACHE.clear()
+
+
+def _read_metadata_cached(path: Path) -> GgufMetadata:
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return read_gguf_metadata(path)
+    with _METADATA_CACHE_LOCK:
+        cached = _METADATA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    meta = read_gguf_metadata(path)
+    with _METADATA_CACHE_LOCK:
+        if len(_METADATA_CACHE) >= _METADATA_CACHE_LIMIT:
+            _METADATA_CACHE.clear()
+        _METADATA_CACHE[key] = meta
+    return meta
 
 
 def discover_gguf_models(directories: Iterable[Path]) -> list[GgufMetadata]:
     """Recursively discover runnable GGUF models across directories and subfolders."""
     seen: set[Path] = set()
-    models: list[GgufMetadata] = []
+    ordered: list[Path] = []
     for raw_dir in directories:
         directory = raw_dir.expanduser()
         if not directory.is_dir():
@@ -149,9 +183,14 @@ def discover_gguf_models(directories: Iterable[Path]) -> list[GgufMetadata]:
                 if resolved in seen:
                     continue
                 seen.add(resolved)
-                models.append(read_gguf_metadata(resolved))
+                ordered.append(resolved)
         except OSError:
             continue
+    if len(ordered) >= 4:
+        with ThreadPoolExecutor(max_workers=min(_HEADER_WORKERS, len(ordered))) as pool:
+            models = list(pool.map(_read_metadata_cached, ordered))
+    else:
+        models = [_read_metadata_cached(p) for p in ordered]
     models.sort(key=lambda m: (m.display_name.lower(), m.path.name.lower()))
     return models
 
@@ -160,15 +199,15 @@ def suggest_model_dirs() -> list[Path]:
     """Return existing common directories on this machine that contain GGUF files."""
     home = Path.home()
     candidates = [
-        home / ".lmstudio" / "models",
-        home / ".cache" / "lm-studio" / "models",
-        home / "models",
-        home / "AI-Models",
-        home / "Downloads",
+        (home / ".lmstudio" / "models", True),
+        (home / ".cache" / "lm-studio" / "models", True),
+        (home / "models", True),
+        (home / "AI-Models", True),
+        (home / "Downloads", False),
     ]
     found: list[Path] = []
     seen: set[Path] = set()
-    for folder in candidates:
+    for folder, recursive in candidates:
         if not folder.is_dir():
             continue
         try:
@@ -178,9 +217,17 @@ def suggest_model_dirs() -> list[Path]:
         if resolved in seen:
             continue
         seen.add(resolved)
-        # Quick recursive check for at least one runnable gguf
         try:
-            has_any = any(is_runnable_gguf(p) for p in _iter_gguf_files(folder))
+            if recursive:
+                has_any = any(
+                    is_runnable_gguf(p)
+                    for p in _iter_gguf_files(folder, max_files=_SUGGEST_SCAN_BUDGET)
+                )
+            else:
+                has_any = any(
+                    fname.lower().endswith(".gguf") and is_runnable_gguf(folder / fname)
+                    for fname in (entry.name for entry in folder.iterdir())
+                )
         except OSError:
             has_any = False
         if has_any:

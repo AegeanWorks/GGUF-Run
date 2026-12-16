@@ -10,6 +10,7 @@ import sys
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _VT_ENABLED = False
+_VT_CHECKED = False
 
 ASCII_LOGO = (
     r"   ____  ____ _   _ _____     ____              ",
@@ -20,10 +21,20 @@ ASCII_LOGO = (
 )
 
 
-def _enable_windows_vt() -> None:
-    global _VT_ENABLED
-    if _VT_ENABLED or platform.system().lower() != "windows":
-        return
+def reset_vt_cache() -> None:
+    """Reset the cached Windows VT capability probe."""
+    global _VT_ENABLED, _VT_CHECKED
+    _VT_ENABLED = False
+    _VT_CHECKED = False
+
+
+def _enable_windows_vt() -> bool:
+    global _VT_ENABLED, _VT_CHECKED
+    if platform.system().lower() != "windows":
+        return True
+    if _VT_CHECKED:
+        return _VT_ENABLED
+    _VT_CHECKED = True
     try:
         import ctypes
 
@@ -31,10 +42,15 @@ def _enable_windows_vt() -> None:
         handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_uint32()
         if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-        _VT_ENABLED = True
+            if kernel32.SetConsoleMode(handle, mode.value | 0x0004):
+                _VT_ENABLED = True
+            else:
+                _VT_ENABLED = bool(mode.value & 0x0004)
+        else:
+            _VT_ENABLED = False
     except Exception:
-        _VT_ENABLED = True
+        _VT_ENABLED = False
+    return _VT_ENABLED
 
 
 def is_tty() -> bool:
@@ -49,7 +65,8 @@ def colors_enabled() -> bool:
         return False
     if not is_tty():
         return False
-    _enable_windows_vt()
+    if platform.system().lower() == "windows":
+        return _enable_windows_vt()
     return True
 
 
@@ -62,7 +79,8 @@ def clear_screen() -> None:
             subprocess.run(["cmd", "/c", "cls"], timeout=2.0, check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    _enable_windows_vt()
+        if not _enable_windows_vt():
+            return
     sys.stdout.write("\x1b[3J\x1b[2J\x1b[H")
     sys.stdout.flush()
 

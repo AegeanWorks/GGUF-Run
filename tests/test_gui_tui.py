@@ -1,0 +1,245 @@
+"""Headless unit tests for GUI pure logic and TUI rendering/color helpers."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gguf_run import gui, tui
+from gguf_run.cli import parse_context_value
+from gguf_run.fit import FitEstimate
+from gguf_run.gguf_meta import GgufMetadata
+
+
+def _meta(
+    path: Path,
+    name: str,
+    *,
+    model_type: str = "chat",
+    quant: str = "Q4_K_M",
+    size_gb: float = 2.0,
+) -> GgufMetadata:
+    return GgufMetadata(
+        path=path,
+        file_size_bytes=int(size_gb * (1024 ** 3)),
+        display_name=name,
+        quantization=quant,
+        model_type=model_type,
+        header_parsed=True,
+    )
+
+
+def _fit(gb: float, *, status: str = "fits_vram", max_ctx: int | None = 32768, exact: bool = True) -> FitEstimate:
+    return FitEstimate(
+        weights_gb=gb - 0.5,
+        kv_cache_gb=0.5 if exact else 0.4,
+        overhead_gb=0.0,
+        total_gb=gb,
+        status=status,
+        status_label=status.replace("_", " "),
+        recommended_gpu_layers=33,
+        max_fit_context=max_ctx,
+        exact_kv=exact,
+    )
+
+
+class TestGuiPureLogic(unittest.TestCase):
+    def test_ctx_parsing_resolve_and_format(self) -> None:
+        inputs = ["", "   ", "16k", "32K", " 64k ", "512", "511", "0", "-1", "abc", "1.5k", "8193"]
+        for raw in inputs:
+            self.assertEqual(gui.parse_ctx_text(raw), parse_context_value(raw))
+        self.assertEqual(gui.parse_ctx_text("512"), 512)
+        self.assertIsNone(gui.parse_ctx_text("511"))
+        self.assertEqual(gui.resolve_ctx_text("", 16384), 16384)
+        self.assertEqual(gui.resolve_ctx_text("bad", 16384), 16384)
+        self.assertEqual(gui.resolve_ctx_text("64k", 16384), 65536)
+        self.assertEqual(gui.format_ctx_short(None), "-")
+        self.assertEqual(gui.format_ctx_short(1024), "1k")
+        self.assertEqual(gui.format_ctx_short(8193), "8193")
+
+    def test_build_model_rows_filter_sort_and_labels(self) -> None:
+        base = Path(tempfile.gettempdir())
+        m_a = _meta(base / "subA" / "qwen-coder-Q4_K_M.gguf", "Shared Name", model_type="code", quant="Q4_K_M", size_gb=4.0)
+        m_b = _meta(base / "subB" / "qwen-coder-Q6_K.gguf", "Shared Name", model_type="code", quant="Q6_K", size_gb=6.0)
+        m_c = _meta(base / "other" / "vision.gguf", "Vision Model", model_type="vision", quant="Q8_0", size_gb=8.0)
+        rows = [
+            (m_a, _fit(5.0, max_ctx=32768, exact=True)),
+            (m_b, _fit(7.0, max_ctx=None, exact=False)),
+            (m_c, _fit(9.5, status="needs_vram_freed", max_ctx=65536, exact=False)),
+        ]
+
+        built = gui.build_model_rows(rows, last_model=str(m_a.path))
+        labels = [r.label for r in built]
+        self.assertIn("* Shared Name (subA)", labels)
+        self.assertIn("Shared Name (subB)", labels)
+        vram_by_name = {(r.label, r.fit.total_gb): r.vram_text for r in built}
+        self.assertEqual(vram_by_name[("Vision Model", 9.5)], "~9.5 GB")
+        self.assertEqual(vram_by_name[("* Shared Name (subA)", 5.0)], "5.0 GB")
+
+        by_type = gui.build_model_rows(rows, type_filter="vision")
+        self.assertEqual([r.meta.display_name for r in by_type], ["Vision Model"])
+
+        by_query = gui.build_model_rows(rows, query="Q6_K")
+        self.assertEqual([r.fit.total_gb for r in by_query], [7.0])
+
+        by_path = gui.build_model_rows(rows, query="other")
+        self.assertEqual([r.meta.display_name for r in by_path], ["Vision Model"])
+
+        sorted_ctx = gui.build_model_rows(rows, sort_col="maxctx")
+        self.assertEqual([r.fit.max_fit_context for r in sorted_ctx], [None, 32768, 65536])
+
+        reversed_size = gui.build_model_rows(rows, sort_col="size", sort_rev=True)
+        self.assertEqual([r.fit.weights_gb for r in reversed_size], [9.0, 6.5, 4.5])
+
+        none_match = gui.build_model_rows(rows, query="definitely-not-there")
+        self.assertEqual(none_match, [])
+
+    def test_parse_gpu_layers_and_extra_args(self) -> None:
+        self.assertEqual(gui.parse_gpu_layers_text(""), (True, None))
+        self.assertEqual(gui.parse_gpu_layers_text("Auto"), (True, None))
+        self.assertEqual(gui.parse_gpu_layers_text(" 42 "), (True, 42))
+        self.assertEqual(gui.parse_gpu_layers_text("0"), (True, 0))
+        self.assertEqual(gui.parse_gpu_layers_text("-1"), (False, None))
+        self.assertEqual(gui.parse_gpu_layers_text("lots"), (False, None))
+        self.assertEqual(gui.parse_extra_args_text(""), ([], None))
+        parts, err = gui.parse_extra_args_text('--parallel 2 --chat-template "my template"')
+        self.assertIsNone(err)
+        self.assertEqual(parts, ["--parallel", "2", "--chat-template", "my template"])
+        bad_parts, bad_err = gui.parse_extra_args_text('"unclosed')
+        self.assertIsNone(bad_parts)
+        self.assertIsNotNone(bad_err)
+
+    def test_read_log_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "server.log"
+            self.assertEqual(gui.read_log_tail(path), "")
+            path.write_text("first\nsecond\nthird\n", encoding="utf-8")
+            self.assertEqual(gui.read_log_tail(path, max_lines=2), "second\nthird")
+
+
+class TestTuiHelpers(unittest.TestCase):
+    def setUp(self) -> None:
+        tui.reset_vt_cache()
+
+    def tearDown(self) -> None:
+        tui.reset_vt_cache()
+
+    def test_visible_len_strips_ansi(self) -> None:
+        self.assertEqual(tui.visible_len("plain"), 5)
+        self.assertEqual(tui.visible_len("\x1b[92mOK\x1b[0m"), 2)
+        self.assertEqual(tui.visible_len("\x1b[1m\x1b[36mcode\x1b[0m"), 4)
+        self.assertEqual(tui.visible_len(""), 0)
+
+    def test_render_box_aligns_with_ansi_colored_content(self) -> None:
+        with patch("gguf_run.tui.is_tty", return_value=True), patch("gguf_run.tui.platform.system", return_value="Linux"):
+            body = [f"GPU: {tui.green('fits')}", f"Type: {tui.paint_type('code', 'code  ')} | ok", "plain line"]
+            lines = tui.render_box("Hardware", body, min_width=20)
+        widths = {tui.visible_len(line) for line in lines}
+        self.assertEqual(len(widths), 1)
+        for line in lines[1:-1]:
+            plain = tui._ANSI_RE.sub("", line)
+            self.assertTrue(plain.startswith("| "))
+            self.assertTrue(plain.endswith(" |"))
+
+    def test_paint_fit_and_type_mapping(self) -> None:
+        with patch("gguf_run.tui.colors_enabled", return_value=True):
+            self.assertIn("\x1b[92m", tui.paint_fit("fits_vram", "fits"))
+            self.assertIn("\x1b[93m", tui.paint_fit("needs_vram_freed", "needs"))
+            self.assertIn("\x1b[93m", tui.paint_fit("partial_offload", "partial"))
+            self.assertIn("\x1b[36m", tui.paint_fit("cpu_only", "cpu"))
+            self.assertIn("\x1b[91m", tui.paint_fit("may_not_fit", "no"))
+            self.assertIn("\x1b[36m", tui.paint_type("code", "code   "))
+            self.assertIn("\x1b[95m", tui.paint_type("vision", "vision "))
+            self.assertIn("\x1b[93m", tui.paint_type("reason", "reason "))
+            self.assertIn("\x1b[2m", tui.paint_type("audio", "audio  "))
+            self.assertEqual(tui.paint_type("chat", "chat   "), "chat   ")
+        with patch("gguf_run.tui.colors_enabled", return_value=False):
+            self.assertEqual(tui.paint_fit("fits_vram", "fits"), "fits")
+            self.assertEqual(tui.paint_type("code", "code   "), "code   ")
+
+    def test_colors_enabled_respects_tty_no_color_and_windows_vt(self) -> None:
+        with patch("gguf_run.tui.is_tty", return_value=False), patch.dict(os.environ, {}, clear=False):
+            self.assertFalse(tui.colors_enabled())
+        env = dict(os.environ)
+        env["NO_COLOR"] = ""
+        with patch("gguf_run.tui.is_tty", return_value=True), patch.dict(os.environ, env, clear=True), patch("gguf_run.tui.platform.system", return_value="Linux"):
+            self.assertFalse(tui.colors_enabled())
+        with patch("gguf_run.tui.is_tty", return_value=True), patch.dict(os.environ, {}, clear=True), patch("gguf_run.tui.platform.system", return_value="Linux"):
+            self.assertTrue(tui.colors_enabled())
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch.dict(os.environ, {}, clear=True),
+            patch("gguf_run.tui.platform.system", return_value="Windows"),
+            patch("gguf_run.tui._enable_windows_vt", return_value=False),
+        ):
+            self.assertFalse(tui.colors_enabled())
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch.dict(os.environ, {}, clear=True),
+            patch("gguf_run.tui.platform.system", return_value="Windows"),
+            patch("gguf_run.tui._enable_windows_vt", return_value=True),
+        ):
+            self.assertTrue(tui.colors_enabled())
+
+    def test_enable_windows_vt_sets_flag_on_success_and_failure(self) -> None:
+        with patch("gguf_run.tui.platform.system", return_value="Windows"):
+            fake_ok = SimpleNamespace(GetStdHandle=lambda _h: 1, GetConsoleMode=lambda _h, _m: 1, SetConsoleMode=lambda _h, _m: 1)
+            with patch("ctypes.windll", create=True, new=SimpleNamespace(kernel32=fake_ok)):
+                tui.reset_vt_cache()
+                self.assertTrue(tui._enable_windows_vt())
+                self.assertTrue(tui._enable_windows_vt())
+            fake_fail = SimpleNamespace(GetStdHandle=lambda _h: 1, GetConsoleMode=lambda _h, _m: 1, SetConsoleMode=lambda _h, _m: 0)
+            with patch("ctypes.windll", create=True, new=SimpleNamespace(kernel32=fake_fail)):
+                tui.reset_vt_cache()
+                self.assertFalse(tui._enable_windows_vt())
+            fake_exc = SimpleNamespace(GetStdHandle=lambda _h: (_ for _ in ()).throw(OSError("no console")))
+            with patch("ctypes.windll", create=True, new=SimpleNamespace(kernel32=fake_exc)):
+                tui.reset_vt_cache()
+                self.assertFalse(tui._enable_windows_vt())
+
+    def test_clear_screen_is_safe_headless_and_swallows_windows_errors(self) -> None:
+        with patch("gguf_run.tui.is_tty", return_value=False), patch("gguf_run.tui.subprocess.run") as mock_run:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                tui.clear_screen()
+            mock_run.assert_not_called()
+            self.assertEqual(buf.getvalue(), "")
+
+        buf = io.StringIO()
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch("gguf_run.tui.platform.system", return_value="Linux"),
+            contextlib.redirect_stdout(buf),
+        ):
+            tui.clear_screen()
+        self.assertIn("\x1b[2J", buf.getvalue())
+
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch("gguf_run.tui.platform.system", return_value="Windows"),
+            patch("gguf_run.tui._enable_windows_vt", return_value=False),
+            patch("gguf_run.tui.subprocess.run", side_effect=OSError("cls missing")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            tui.clear_screen()
+
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch("gguf_run.tui.platform.system", return_value="Windows"),
+            patch("gguf_run.tui._enable_windows_vt", return_value=False),
+            patch("gguf_run.tui.subprocess.run", side_effect=subprocess.TimeoutExpired("cls", 1)),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            tui.clear_screen()
+
+
+if __name__ == "__main__":
+    unittest.main()

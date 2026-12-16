@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from gguf_run.client_sync import (
     get_opencode_integration_status,
@@ -145,6 +146,147 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         self.assertEqual(final["providers"]["gguf-run"]["settings"]["baseURL"], "http://127.0.0.1:8090/v1")
         self.assertEqual(final["providers"]["gguf-run"]["models"]["local-model"]["limit"]["context"], 65536)
         self.assertTrue(oc_path.with_suffix(".json.bak").is_file())
+
+    def test_config_extra_fields_roundtrip_and_validation(self) -> None:
+        cfg_path = self.tmp_dir / "extra_config.json"
+        cfg = AppConfig(
+            models_dirs=(str(self.tmp_dir),),
+            extra_server_args=("--parallel", "2"),
+            window_geometry="1180x760+10+20",
+        )
+        save_config(cfg, path=cfg_path)
+        loaded = load_config(path=cfg_path)
+        self.assertEqual(loaded, cfg)
+
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["extra_server_args"], ["--parallel", "2"])
+        self.assertEqual(raw["window_geometry"], "1180x760+10+20")
+        raw["window_geometry"] = "not-a-geometry"
+        cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertIsNone(load_config(path=cfg_path).window_geometry)
+
+    def test_opencode_sync_supports_jsonc_and_singular_provider_schema(self) -> None:
+        oc_path = self.tmp_dir / "jsonc_opencode.json"
+        oc_path.write_text(
+            '{\n'
+            '  // user comment\n'
+            '  "$schema": "https://opencode.ai/config.json",\n'
+            '  "provider": {\n'
+            '    "my-local": {\n'
+            '      "options": {"baseURL": "http://127.0.0.1:8080/v1"},\n'
+            '      "models": {\n'
+            '        "local-model": {"name": "Old"}, /// trailing comment\n'
+            '      },\n'
+            '    },\n'
+            '  },\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        st = get_opencode_integration_status(alias="local-model", config_path=oc_path)
+        self.assertTrue(st["installed"])
+        self.assertEqual(st["status"], "ok")
+        self.assertEqual(st["provider_key"], "my-local")
+        self.assertEqual(st["schema"], "provider")
+
+        ok, msg = install_opencode_integration(
+            host="127.0.0.1",
+            port=8095,
+            ctx=32768,
+            alias="local-model",
+            model_name="Qwen Coder",
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertTrue(ok, msg)
+        data = json.loads(oc_path.read_text(encoding="utf-8"))
+        self.assertNotIn("providers", data)
+        prov = data["provider"]["my-local"]
+        self.assertEqual(prov["options"]["baseURL"], "http://127.0.0.1:8095/v1")
+        self.assertEqual(prov["models"]["local-model"]["name"], "Qwen Coder (local)")
+        self.assertEqual(prov["models"]["local-model"]["limit"]["context"], 32768)
+        self.assertEqual(prov["models"]["local-model"]["modelID"], "local-model")
+
+    def test_opencode_status_reports_invalid_json_and_unsupported_schema(self) -> None:
+        broken = self.tmp_dir / "broken_opencode.json"
+        broken.write_text("{not json", encoding="utf-8")
+        st = get_opencode_integration_status(config_path=broken)
+        self.assertFalse(st["installed"])
+        self.assertEqual(st["status"], "invalid_json")
+        self.assertIsNotNone(st["error"])
+
+        empty = self.tmp_dir / "empty_opencode.json"
+        empty.write_text("{}\n", encoding="utf-8")
+        st2 = get_opencode_integration_status(config_path=empty)
+        self.assertFalse(st2["installed"])
+        self.assertEqual(st2["status"], "unsupported_schema")
+
+    def test_opencode_sync_updates_duplicate_aliases_and_skips_noop_writes(self) -> None:
+        oc_path = self.tmp_dir / "dup_opencode.json"
+        initial = {
+            "providers": {
+                "one": {"models": {"local-model": {"name": "A", "limit": {"context": 4096}}}},
+                "two": {"models": {"local-model": {"name": "B", "limit": {"context": 4096}}}},
+            }
+        }
+        oc_path.write_text(json.dumps(initial), encoding="utf-8")
+        st = get_opencode_integration_status(alias="local-model", config_path=oc_path)
+        self.assertTrue(st["duplicate_matches"])
+
+        ok, msg = sync_opencode_config(
+            "Model X",
+            ctx=16384,
+            alias="local-model",
+            host="127.0.0.1",
+            port=8081,
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertTrue(ok, msg)
+        data = json.loads(oc_path.read_text(encoding="utf-8"))
+        for key in ("one", "two"):
+            entry = data["providers"][key]["models"]["local-model"]
+            self.assertEqual(entry["modelID"], "local-model")
+            self.assertEqual(entry["name"], "Model X (local)")
+            self.assertEqual(entry["limit"]["context"], 16384)
+
+        bak = oc_path.with_suffix(".json.bak")
+        self.assertTrue(bak.is_file())
+        bak.unlink()
+        ok2, msg2 = sync_opencode_config(
+            "Model X",
+            ctx=16384,
+            alias="local-model",
+            host="127.0.0.1",
+            port=8081,
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertTrue(ok2, msg2)
+        self.assertIn("already up to date", msg2)
+        self.assertFalse(bak.exists())
+
+    def test_opencode_reload_failure_is_reported_in_message(self) -> None:
+        oc_path = self.tmp_dir / "reload_opencode.json"
+        oc_path.write_text(
+            json.dumps({"providers": {"p": {"models": {"local-model": {"name": "Old"}}}}}),
+            encoding="utf-8",
+        )
+        fake_proc = type("Proc", (), {"returncode": 2, "stdout": "", "stderr": "reload exploded\nmore"})()
+        with (
+            patch("gguf_run.client_sync.shutil.which", return_value="opencode"),
+            patch("gguf_run.client_sync.subprocess.run", return_value=fake_proc),
+        ):
+            ok, msg = sync_opencode_config(
+                "Model Y",
+                ctx=8192,
+                alias="local-model",
+                config_path=oc_path,
+                reload_client=True,
+            )
+        self.assertTrue(ok)
+        self.assertIn("opencode reload failed", msg)
+        self.assertIn("exited 2", msg)
+        self.assertIn("reload exploded", msg)
 
 
 if __name__ == "__main__":

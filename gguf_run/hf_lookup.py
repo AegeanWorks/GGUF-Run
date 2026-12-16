@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
+import threading
 from typing import Any, Optional
 import urllib.error
 import urllib.parse
@@ -20,6 +21,7 @@ HF_ALLOWED_HOST = "huggingface.co"
 MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
 DEFAULT_TIMEOUT_SECONDS = 1.5
 MAX_UNCACHED_LOOKUPS_PER_RUN = 6
+_CACHE_WRITE_LOCK = threading.Lock()
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
 _QUANT_STRIP_RE = re.compile(
     r"[-_. ](?:I?Q[1-8]_[0-9A-Z_]+|BF16|F16|F32|GGUF|TQ[12]_0|MXFP4)\b",
@@ -191,7 +193,7 @@ def enrich_models_with_hf(
 
     target_cache = cache_path or default_hf_cache_path()
     cache = _load_cache(target_cache)
-    cache_dirty = False
+    fetched_entries: dict[str, dict[str, Any]] = {}
 
     if enabled:
         to_fetch: dict[str, GgufMetadata] = {}
@@ -218,20 +220,23 @@ def enrich_models_with_hf(
                     except Exception:
                         info = None
                     if info is not None:
-                        cache[key] = {
+                        entry = {
                             "repo_id": info.repo_id,
                             "pipeline_tag": info.pipeline_tag,
                             "model_type": info.model_type,
                             "tags": list(info.tags),
                         }
-                        cache_dirty = True
                     else:
-                        cache[key] = {"not_found": True}
-                        cache_dirty = True
+                        entry = {"not_found": True}
+                    cache[key] = entry
+                    fetched_entries[key] = entry
 
-            if cache_dirty:
+            if fetched_entries:
                 try:
-                    write_json_atomic(target_cache, cache)
+                    with _CACHE_WRITE_LOCK:
+                        merged = _load_cache(target_cache)
+                        merged.update(fetched_entries)
+                        write_json_atomic(target_cache, merged)
                 except OSError:
                     pass
 

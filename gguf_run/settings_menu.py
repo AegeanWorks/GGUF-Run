@@ -207,9 +207,14 @@ def prompt_main_menu_action(
         status_lines.append(f"Server  : {dim('STOPPED')} (port {cfg.default_port})")
 
     oc = opencode_status if opencode_status is not None else get_opencode_integration_status(alias=cfg.alias)
+    oc_config_error = oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema")
     if oc.get("installed"):
         status_lines.append(
             f"OpenCode: {green('CONNECTED')} (provider '{oc['provider_key']}' -> model '{cfg.alias}')"
+        )
+    elif oc_config_error:
+        status_lines.append(
+            f"OpenCode: {yellow('CONFIG ERROR')} ({oc.get('error') or oc.get('status')})"
         )
     else:
         status_lines.append(
@@ -234,7 +239,12 @@ def prompt_main_menu_action(
 
     has_last = bool(cfg.last_model and Path(cfg.last_model).is_file())
     last_label = Path(cfg.last_model).stem if has_last and cfg.last_model else "none yet"
-    oc_action_hint = "connected -- update/sync" if oc.get("installed") else "1-click setup for T3 Code"
+    if oc.get("installed"):
+        oc_action_hint = "connected -- update/sync"
+    elif oc_config_error:
+        oc_action_hint = "fix opencode.json schema/JSON"
+    else:
+        oc_action_hint = "1-click setup for T3 Code"
 
     menu_lines = [
         f"  {bold('[1]')} Launch / Switch Model    {dim('(scan GGUF models & VRAM fit)')}",
@@ -283,9 +293,12 @@ def _print_settings(cfg: AppConfig, config_path: Path, notice: Optional[str] = N
     dirs_display = ", ".join(cfg.models_dirs) if cfg.models_dirs else "(not set)"
     engine_display = cfg.llama_server_path or "auto-detect"
     oc = get_opencode_integration_status(alias=cfg.alias)
-    oc_display = (
-        f"{green('CONNECTED')} ({oc['provider_key']})" if oc.get("installed") else yellow("not linked")
-    )
+    if oc.get("installed"):
+        oc_display = f"{green('CONNECTED')} ({oc['provider_key']})"
+    elif oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema"):
+        oc_display = yellow("config error")
+    else:
+        oc_display = yellow("not linked")
 
     lines = [
         f"Config file: {dim(str(config_path))}",
