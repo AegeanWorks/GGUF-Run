@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797419577.27259,
-    "completed_head": "60ece50d3d837ae8d27fecf749322a968c7d4080",
-    "completed_tree": "392eaa8f82511830c229ade65c5f7058f83b6538",
+    "completed_at": 1797430061.29094,
+    "completed_head": "19cb292b294cbef31c21fbde86695c8fb38af46b",
+    "completed_tree": "2835688e4320908f2b1c2bd77ead70a2dc6a10a2",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797426773.24462,
+    "lease_until": 1797437231.04225,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T19",
-    "updated_at": 1797419573.24462,
+    "task_id": "T20",
+    "updated_at": 1797430031.04225,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (46 tests in 0.6s); applied GUI UX and design audit fixes",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T13",
-      "timestamp": 1797411079.41568,
-      "timestamp_str": "2026-12-16 11:51:19",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T13' completed successfully.",
-      "head": "a34288c87e831f1039188bf8653abb5d3435940f",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T13",
-      "timestamp": 1797411112.72126,
-      "timestamp_str": "2026-12-16 11:51:52"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply server/security and OpenCode-bridge audit fixes: macOS PID verification, SIGTERM escalation and safe state retention, per-user log path, IPv6 safe probes/health URL, reserved extra-arg rejection, Unicode/empty config handling, schema-aware options key, CLI alias/host validation and sync warnings",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Prevents wrong-process kills on macOS, avoids orphaned servers and state loss, fixes log symlink risk, IPv6 support, safe extra args, robust OpenCode config parsing and sync",
-        "mitigation": "46 tests pass, 6/6 gates pass",
-        "risks": "contract: stop_server may retain state if server still alive; dependency: none; concurrency: none; state: server state/log path",
-        "why": "Work on findings from free-model server/security and OpenCode bridge audit subagents"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "7fe15adabb6c6fadb0672300b12ad84ac1c9d5978eba06dc9c21b8315b4dde35",
-      "status": "in_progress",
-      "task_id": "T14",
-      "timestamp": 1797411606.97204,
-      "timestamp_str": "2026-12-16 12:00:06",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -408,6 +349,65 @@
       "task_id": "T19",
       "timestamp": 1797419577.27259,
       "timestamp_str": "2026-12-16 14:12:57"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Guard --gui fallback against non-TTY stdin: error with exit 2 instead of forcing interactive mode when GUI is unavailable",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Predictable behavior for piped stdin on headless hosts",
+        "mitigation": "Updated CLI test; 53 tests and 6/6 gates pass",
+        "risks": "contract: --gui fallback exit 2 when stdin not a TTY; dependency: none; concurrency: none; state: none",
+        "why": "Close remaining CLI audit P3 finding"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "865ad5df41bcc69bad4259b8620653e50c5fd6890320fb89672d2ce7ab68a897",
+      "status": "in_progress",
+      "task_id": "T20",
+      "timestamp": 1797430029.21028,
+      "timestamp_str": "2026-12-16 17:07:09",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (53 tests in 0.7s)",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T20",
+      "timestamp": 1797430031.04225,
+      "timestamp_str": "2026-12-16 17:07:11",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T20' completed successfully.",
+      "head": "19cb292b294cbef31c21fbde86695c8fb38af46b",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T20",
+      "timestamp": 1797430061.29094,
+      "timestamp_str": "2026-12-16 17:07:41"
     }
   ],
   "version": 1
