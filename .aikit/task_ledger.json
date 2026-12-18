@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797618990.39037,
+    "completed_head": "259ed132ad2b40c916379e25db935440609c811d",
+    "completed_tree": "12dbab4d0e244ac864b0cfe6f8bc449d9c29b9af",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797626141.5365,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T29",
     "updated_at": 1797618941.5365,
     "workspaces": [
@@ -17,30 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply server-lifetime, discovery/HF, download-integrity and CLI review fixes: PID-reuse guards, health no-proxy, taskkill exit wait, all-address port probe, -p reserved, defensive metadata scan, transient HF misses not cached, unknown-layer fit verdict, stream-aligned oversized strings, resume sidecar/Content-Range/416 restart/hash/size/GGUF-header verification, Windows-safe names, strict shards, CLI mode/frontend conflicts, gpu-layers/empty-flag validation, GUI stale-repo/cancel/progress/button lock",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Safer process stop and port/health probing, scans survive unreadable files, wrong fit labels fixed, resumable downloads cannot corrupt or accept HTML/truncated files, clear CLI errors instead of silent overrides, GUI download dialog cannot mix repos or lose partial progress",
-        "mitigation": "all changes confined to gguf-run Python modules, demo.py and README; 98 unit tests pass (29 new); 6/6 AIKit gates pass",
-        "risks": "contract: --dest/--hf-file require --download, command modes are exclusive, --gui rejects options it ignores, negative --gpu-layers rejected, downloads verify size/SHA-256/GGUF magic and discard legacy untrusted .part files; dependency: none; concurrency: cancel flags shared between UI thread and worker, server PID/port probes unchanged; state: GUI adds fetched_repo and cancel_download only",
-        "why": "Apply verified findings from the GGUF-Run server, discovery/GGUF/fit, HF download, and CLI/tests/docs review subagents"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "5751326771c3c90a1729cf4989902c3324c05bb24df8af54efc1f3056b873419",
-      "status": "in_progress",
-      "task_id": "T23",
-      "timestamp": 1797578444.67289,
-      "timestamp_str": "2026-12-18 10:20:44",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -407,6 +386,23 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T29' completed successfully.",
+      "head": "259ed132ad2b40c916379e25db935440609c811d",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T29",
+      "timestamp": 1797618990.39037,
+      "timestamp_str": "2026-12-18 21:36:30"
     }
   ],
   "version": 1
