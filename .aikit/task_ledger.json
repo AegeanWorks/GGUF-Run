@@ -22,47 +22,6 @@
   "checkpoints": [
     {
       "agent": "kilo:t3",
-      "description": "Apply feature-gap review items: KV cache type setting (f16/q8_0/q4_0) with block-accurate fit math, config field/validation, --kv-cache-type CLI flag, settings menu option 10, GUI Settings row, llama-server --cache-type-k/-v flags + reserved flags + state/status fields; best-effort /v1/models probe after readiness (ServerHandle.models + CLI alias mismatch warning); macOS system_profiler VRAM probe + named Apple unified ratio; config migration hook (_MIGRATIONS/_migrate_config); README updates; 9 new tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Users can halve/quarter KV cache memory via q8_0/q4_0 KV with accurate fit verdicts and matching llama-server flags; launch verifies the served model id; Intel/discrete Macs get VRAM detection; future config format bumps have a tested migration hook",
-        "mitigation": "all changes in gguf-run modules/tests/README; 204 unit tests pass; 6/6 AIKit gates pass; f16 default preserves existing behavior",
-        "risks": "contract: config.json gains kv_cache_type (default f16, validated on load); new --kv-cache-type flag (rejected with --gui); llama-server gains --cache-type-k/-v when non-f16; those flags are now reserved from --server-arg; /v1/models probe is best-effort and silent on failure; environment: unchanged; dependency: stdlib only; concurrency: /v1/models probe adds one short localhost request after health READY only; state: server.json stores kv_cache_type, ServerHandle gains kv_cache_type/models defaults",
-        "why": "Apply the real gaps from the GGUF-Run round-2 feature/implementation-gaps review (KV cache quantization, /v1/models verification, macOS VRAM, config migration path)"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "status": "in_progress",
-      "task_id": "T27",
-      "timestamp": 1797589041.60251,
-      "timestamp_str": "2026-12-18 13:17:21",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[1/1] 6/6 AIKit gates passed (204 tests); KV cache type, models probe and macOS VRAM verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T27",
-      "timestamp": 1797589058.85382,
-      "timestamp_str": "2026-12-18 13:17:38",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
       "delivery": {
         "forced": false,
         "roots": [
@@ -340,6 +299,30 @@
       "task_id": "reforge:run-1",
       "timestamp": 1797624077.12055,
       "timestamp_str": "2026-12-18 23:01:17"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 6: run-1 stage 6: window 63, 12 commit(s), 25 file(s) reviewed (unreviewed), 0 finding(s), 0 repaired, empty — nothing to commit",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 6",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797624097.10254,
+      "timestamp_str": "2026-12-18 23:01:37"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 6: stage 6 host review reviewed; run active; coverage 165/165",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 6",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797624225.32813,
+      "timestamp_str": "2026-12-18 23:03:45"
     }
   ],
   "version": 1
