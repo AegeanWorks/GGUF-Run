@@ -275,6 +275,39 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
             result = enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
         self.assertEqual(result[0].hf_repo, "org/x")
 
+    def test_enrich_returns_within_bounded_wall_time_on_stalled_lookup(self) -> None:
+        import threading
+        import time
+
+        release = threading.Event()
+        meta = GgufMetadata(
+            path=self.tmp_dir / "stalled.gguf",
+            file_size_bytes=1,
+            display_name="Stalled Model",
+            hf_repo="org/stalled",
+        )
+
+        def slow_fetch(_meta, timeout=1.5):
+            release.wait(5.0)
+            return None
+
+        cache_file = self.tmp_dir / "stall_cache.json"
+        started = time.monotonic()
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", side_effect=slow_fetch):
+            enrich_models_with_hf([meta], enabled=True, cache_path=cache_file, timeout=0.05)
+        elapsed = time.monotonic() - started
+        release.set()
+        self.assertLess(elapsed, 1.5)
+        self.assertFalse(cache_file.exists())
+
+    def test_oversized_cache_file_is_ignored(self) -> None:
+        from gguf_run.hf_lookup import MAX_CACHE_FILE_BYTES, _load_cache
+
+        big = self.tmp_dir / "huge_cache.json"
+        with big.open("wb") as handle:
+            handle.truncate(MAX_CACHE_FILE_BYTES + 1)
+        self.assertEqual(_load_cache(big), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,10 +8,19 @@ import re
 import struct
 from typing import Any, BinaryIO, Optional
 
+from gguf_run.validation import sanitize_text
+
 GGUF_MAGIC = b"GGUF"
 MAX_KV_SCAN = 2048
 MAX_STRING_BYTES = 1024 * 1024  # 1 MiB safety cap for single string values
 MAX_ARRAY_SKIP_STRING_COUNT = 2_000_000
+# Aggregate header budgets: per-item caps alone let a crafted file hold the
+# scanner for minutes (~1 s per MB of skipped arrays) or retain gigabytes of
+# wanted strings across 2048 KV entries.
+MAX_KEY_BYTES = 512
+MAX_TOTAL_SKIP_BYTES = 64 * 1024 * 1024
+MAX_TOTAL_KEPT_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_SKIP_ELEMENTS = 2_000_000
 
 # GGUF value type tags (ggml / llama.cpp spec)
 _TYPE_UINT8 = 0
@@ -123,7 +132,21 @@ def extract_hf_repo_id(url: Optional[str]) -> Optional[str]:
     match = _HF_REPO_RE.search(url)
     if not match:
         return None
-    return match.group(1).rstrip("/")
+    repo = match.group(1).rstrip("/")
+    owner, _, name = repo.partition("/")
+    # Reject dot segments and malformed ids so a crafted general.repo_url cannot
+    # steer the HF API request to another same-host path.
+    if (
+        not owner
+        or not name
+        or "/" in name
+        or owner in (".", "..")
+        or name in (".", "..")
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", owner)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+    ):
+        return None
+    return repo
 
 
 def classify_model_type(
@@ -242,30 +265,73 @@ def _bounded_seek(stream: BinaryIO, offset: int) -> None:
     stream.seek(offset, 1)
 
 
-def _read_string(stream: BinaryIO, *, keep: bool) -> Optional[str]:
+class _HeaderBudget:
+    """Aggregate limits for one GGUF header scan."""
+
+    def __init__(self) -> None:
+        self.skip_bytes = 0
+        self.kept_bytes = 0
+        self.elements = 0
+
+    def skip(self, count: int) -> None:
+        self.skip_bytes += count
+        if self.skip_bytes > MAX_TOTAL_SKIP_BYTES:
+            raise ValueError("GGUF header skip budget exceeded")
+
+    def keep(self, count: int) -> None:
+        self.kept_bytes += count
+        if self.kept_bytes > MAX_TOTAL_KEPT_BYTES:
+            raise ValueError("GGUF header metadata budget exceeded")
+
+    def element(self) -> None:
+        self.elements += 1
+        if self.elements > MAX_TOTAL_SKIP_ELEMENTS:
+            raise ValueError("GGUF header array budget exceeded")
+
+
+def _read_string(
+    stream: BinaryIO,
+    *,
+    keep: bool,
+    budget: Optional[_HeaderBudget] = None,
+    max_length: int = MAX_STRING_BYTES,
+) -> Optional[str]:
     length = _read_u64(stream)
-    if length > MAX_STRING_BYTES:
+    if length > max_length:
         # Oversized strings are never kept, but the stream must still advance
         # past their bytes or every later field would be read at the wrong
         # offset.
+        if budget is not None:
+            budget.skip(length)
         _bounded_seek(stream, length)
         return None
     if not keep:
+        if budget is not None:
+            budget.skip(length)
         _bounded_seek(stream, length)
         return None
+    if budget is not None:
+        budget.keep(length)
     raw = _read_exact(stream, length)
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_value(stream: BinaryIO, value_type: int, _depth: int = 0) -> None:
+def _skip_value(
+    stream: BinaryIO,
+    value_type: int,
+    _depth: int = 0,
+    budget: Optional[_HeaderBudget] = None,
+) -> None:
     if _depth > 8:
         raise ValueError("GGUF nested array depth exceeded")
     if value_type in _SCALAR_STRUCTS:
         _, size = _SCALAR_STRUCTS[value_type]
+        if budget is not None:
+            budget.skip(size)
         _bounded_seek(stream, size)
         return
     if value_type == _TYPE_STRING:
-        _read_string(stream, keep=False)
+        _read_string(stream, keep=False, budget=budget)
         return
     if value_type == _TYPE_ARRAY:
         elem_type = _read_u32(stream)
@@ -274,32 +340,42 @@ def _skip_value(stream: BinaryIO, value_type: int, _depth: int = 0) -> None:
             if count > MAX_ARRAY_SKIP_STRING_COUNT * 8:
                 raise ValueError(f"GGUF scalar array too large: {count}")
             _, size = _SCALAR_STRUCTS[elem_type]
+            if budget is not None:
+                budget.skip(size * count)
             _bounded_seek(stream, size * count)
             return
         if elem_type == _TYPE_STRING:
             if count > MAX_ARRAY_SKIP_STRING_COUNT:
                 raise ValueError(f"GGUF string array too large: {count}")
             for _ in range(count):
-                _read_string(stream, keep=False)
+                if budget is not None:
+                    budget.element()
+                _read_string(stream, keep=False, budget=budget)
             return
         if elem_type == _TYPE_ARRAY:
             if count > 1024:
                 raise ValueError(f"GGUF nested array too large: {count}")
             for _ in range(count):
-                _skip_value(stream, _TYPE_ARRAY, _depth=_depth + 1)
+                if budget is not None:
+                    budget.element()
+                _skip_value(stream, _TYPE_ARRAY, _depth=_depth + 1, budget=budget)
             return
         raise ValueError(f"Unsupported GGUF array element type: {elem_type}")
     raise ValueError(f"Unsupported GGUF value type: {value_type}")
 
 
-def _read_value(stream: BinaryIO, value_type: int) -> Any:
+def _read_value(
+    stream: BinaryIO,
+    value_type: int,
+    budget: Optional[_HeaderBudget] = None,
+) -> Any:
     if value_type in _SCALAR_STRUCTS:
         fmt, size = _SCALAR_STRUCTS[value_type]
         return struct.unpack(fmt, _read_exact(stream, size))[0]
     if value_type == _TYPE_STRING:
-        return _read_string(stream, keep=True)
+        return _read_string(stream, keep=True, budget=budget)
     if value_type == _TYPE_ARRAY:
-        _skip_value(stream, _TYPE_ARRAY)
+        _skip_value(stream, _TYPE_ARRAY, budget=budget)
         return None
     raise ValueError(f"Unsupported GGUF value type: {value_type}")
 
@@ -332,12 +408,13 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
     except OSError:
         file_size = 0
     fallback_quant = _infer_quant_from_filename(path)
+    fallback_name = sanitize_text(path.stem)
     fallback = GgufMetadata(
         path=path,
         file_size_bytes=file_size,
-        display_name=path.stem,
+        display_name=fallback_name,
         quantization=fallback_quant,
-        model_type=classify_model_type(path.stem, filename=path.name),
+        model_type=classify_model_type(fallback_name, filename=path.name),
         header_parsed=False,
     )
     if not path.is_file() or file_size < 24:
@@ -355,14 +432,17 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
             _tensor_count = _read_u64(stream)
             kv_count = _read_u64(stream)
             limit = min(kv_count, MAX_KV_SCAN)
+            budget = _HeaderBudget()
             for _ in range(limit):
                 try:
-                    key = _read_string(stream, keep=True)
+                    key = _read_string(
+                        stream, keep=True, budget=budget, max_length=MAX_KEY_BYTES
+                    )
                     value_type = _read_u32(stream)
                     if key is not None and _is_wanted_key(key):
-                        kv[key] = _read_value(stream, value_type)
+                        kv[key] = _read_value(stream, value_type, budget=budget)
                     else:
-                        _skip_value(stream, value_type)
+                        _skip_value(stream, value_type, budget=budget)
                 except (EOFError, ValueError, struct.error):
                     break
     except (OSError, EOFError, ValueError, struct.error):
@@ -392,7 +472,11 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
         return None
 
     name_val = kv.get("general.name")
-    display_name = name_val.strip() if isinstance(name_val, str) and name_val.strip() else path.stem
+    display_name = (
+        sanitize_text(name_val.strip())
+        if isinstance(name_val, str) and name_val.strip()
+        else fallback_name
+    )
 
     file_type = kv.get("general.file_type")
     quant = _FILE_TYPE_NAMES.get(file_type) if isinstance(file_type, int) else None

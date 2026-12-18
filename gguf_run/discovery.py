@@ -73,9 +73,10 @@ def find_llama_server(configured_path: Optional[str] = None) -> Optional[Path]:
             if exe.is_file():
                 candidates.append(exe)
 
-    # Common local install locations
+    # Common local install locations. The current working directory is
+    # deliberately NOT searched: running the launcher inside an extracted
+    # archive or model folder must never auto-execute a planted bin/llama-server.
     common_dirs = [
-        Path.cwd() / "bin",
         home / ".local" / "bin",
         home / "bin",
         home / ".cache" / "llama.cpp",

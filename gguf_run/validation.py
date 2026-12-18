@@ -9,6 +9,18 @@ from typing import Optional
 MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
 MIN_CONTEXT_TOKENS = 512
 _ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def sanitize_text(text: str) -> str:
+    """Replace terminal control characters (except tab/newline) with '?'.
+
+    Model metadata, repo ids and file names come from untrusted files and APIs;
+    printing them raw to a terminal allows escape-sequence injection (OSC 52
+    clipboard writes, cursor spoofing). Tk renders text literally, so this is
+    for terminal/TUI output and stored display names.
+    """
+    return _CONTROL_CHARS_RE.sub("?", text)
 
 
 def to_int_strict(text: str) -> Optional[int]:

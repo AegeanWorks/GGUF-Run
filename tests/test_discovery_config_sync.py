@@ -870,6 +870,64 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         self.assertFalse(cfg.flash_attn)
         self.assertIsNone(cfg.window_geometry)
 
+    def test_cwd_bin_is_not_auto_discovered(self) -> None:
+        fake_cwd = self.tmp_dir / "cwd"
+        (fake_cwd / "bin").mkdir(parents=True)
+        (fake_cwd / "bin" / discovery._binary_name()).write_bytes(b"exe")
+        with (
+            patch("gguf_run.discovery.Path.home", return_value=self.tmp_dir / "empty_home"),
+            patch("gguf_run.discovery.Path.cwd", return_value=fake_cwd),
+            patch("gguf_run.discovery.shutil.which", return_value=None),
+        ):
+            self.assertIsNone(find_llama_server(None))
+
+    def test_prune_alias_leaves_unrelated_providers_untouched(self) -> None:
+        oc_path = self.tmp_dir / "shared_alias.json"
+        oc_path.write_text(
+            json.dumps({
+                "providers": {
+                    "gguf-run": {"models": {"local-model": {"name": "Old"}}},
+                    "unrelated": {"models": {"local-model": {"name": "Other Tool"}}},
+                }
+            }),
+            encoding="utf-8",
+        )
+        ok, msg = install_opencode_integration(
+            host="127.0.0.1", port=8080, ctx=16384, alias="new-model",
+            previous_alias="local-model", config_path=oc_path, reload_client=False,
+        )
+        self.assertTrue(ok, msg)
+        providers = json.loads(oc_path.read_text(encoding="utf-8"))["providers"]
+        self.assertNotIn("local-model", providers["gguf-run"]["models"])
+        self.assertIn("new-model", providers["gguf-run"]["models"])
+        self.assertIn("local-model", providers["unrelated"]["models"])
+        self.assertEqual(providers["unrelated"]["models"]["local-model"]["name"], "Other Tool")
+
+    def test_oversized_config_and_opencode_config_are_refused(self) -> None:
+        import contextlib
+        import io
+
+        from gguf_run.config import MAX_CONFIG_BYTES
+
+        big_cfg = self.tmp_dir / "huge_config.json"
+        with big_cfg.open("wb") as handle:
+            handle.truncate(MAX_CONFIG_BYTES + 1)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(load_config(path=big_cfg), AppConfig())
+        self.assertIn("unexpectedly large", stderr.getvalue())
+
+        big_oc = self.tmp_dir / "huge_opencode.json"
+        with big_oc.open("wb") as handle:
+            handle.truncate(client_sync.MAX_OPENCODE_CONFIG_BYTES + 1)
+        status = get_opencode_integration_status(config_path=big_oc)
+        self.assertFalse(status["installed"])
+        self.assertEqual(status["status"], "invalid_config")
+        self.assertIn("too large", status["error"])
+        ok, msg = install_opencode_integration(config_path=big_oc, reload_client=False)
+        self.assertFalse(ok)
+        self.assertIn("too large", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

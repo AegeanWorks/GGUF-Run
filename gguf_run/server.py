@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import contextlib
 import csv
 import io
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import socket
 import subprocess
@@ -18,6 +20,7 @@ import urllib.error
 import urllib.request
 
 from gguf_run.config import default_config_dir, write_json_atomic
+from gguf_run.validation import sanitize_text
 
 RESERVED_SERVER_FLAGS = frozenset(
     {
@@ -98,9 +101,21 @@ def is_port_in_use(host: str, port: int) -> bool:
     return False
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a /health redirect: a squatter on the port must not steer the probe."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.URLError(
+            f"health probe redirect blocked ({code} -> {newurl})"
+        )
+
+
 def _no_proxy_opener() -> urllib.request.OpenerDirector:
-    # Localhost health probes must never be routed through HTTP(S)_PROXY.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # Localhost health probes must never be routed through HTTP(S)_PROXY and
+    # must not follow redirects off-host.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirectHandler()
+    )
 
 
 def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]:
@@ -196,9 +211,16 @@ def _is_pid_running(pid: int, *, require_llama_server: bool = False) -> bool:
     return True
 
 
-def _terminate_pid(pid: int) -> None:
+def _terminate_pid(pid: int, *, require_llama_server: bool = True) -> bool:
+    """Terminate `pid` after re-verifying its identity; returns True when signaled.
+
+    The identity check is repeated here (as well as in the caller) to narrow the
+    PID-reuse window between verification and the signal/taskkill.
+    """
     if pid <= 0:
-        return
+        return False
+    if not _is_pid_running(pid, require_llama_server=require_llama_server):
+        return False
     if platform.system().lower() == "windows":
         try:
             subprocess.run(
@@ -211,12 +233,13 @@ def _terminate_pid(pid: int) -> None:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            pass
-        return
+            return False
+        return True
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError:
-        return
+        return False
+    return True
 
 
 def _wait_pid_exit(pid: int, timeout: float = 4.0, *, require_llama_server: bool = True) -> bool:
@@ -270,8 +293,13 @@ def stop_server(
         pid = state.get("pid")
         if isinstance(pid, int) and not isinstance(pid, bool):
             if _is_pid_running(pid, require_llama_server=True):
-                _terminate_pid(pid)
-                if platform.system().lower() != "windows":
+                terminated = _terminate_pid(pid)
+                if not terminated:
+                    # The PID vanished or no longer belongs to llama-server
+                    # between the check and the signal: never report it killed.
+                    if _is_pid_running(pid, require_llama_server=True):
+                        stop_unconfirmed = True
+                elif platform.system().lower() != "windows":
                     if not _wait_pid_exit(pid, timeout=4.0):
                         if _force_kill_pid(pid):
                             if not _wait_pid_exit(pid, timeout=2.0):
@@ -376,6 +404,28 @@ def get_server_status(
     }
 
 
+_SENSITIVE_ARG_RE = re.compile(
+    r"(--(?:api-key|api-key-file|hf-token|token|password)(?:=|[ \t]+))(\S+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_sensitive(text: str) -> str:
+    return _SENSITIVE_ARG_RE.sub(r"\1<redacted>", text)
+
+
+@contextlib.contextmanager
+def _open_server_log(log_path: Path):
+    """Open the server log for writing; mode 0600 on POSIX, default on Windows."""
+    if platform.system().lower() == "windows":
+        with log_path.open("wb") as handle:
+            yield handle
+        return
+    log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(log_fd, "wb") as handle:
+        yield handle
+
+
 def _tail_log(log_path: Path, max_lines: int = 12, max_bytes: int = 8192) -> str:
     if not log_path.is_file():
         return ""
@@ -387,7 +437,9 @@ def _tail_log(log_path: Path, max_lines: int = 12, max_bytes: int = 8192) -> str
             chunk = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-    return "\n".join(chunk.splitlines()[-max_lines:])
+    cleaned = sanitize_text(chunk)
+    redacted = _redact_sensitive(cleaned)
+    return "\n".join(redacted.splitlines()[-max_lines:])
 
 
 def start_server(
@@ -473,7 +525,7 @@ def start_server(
     else:
         popen_kwargs["start_new_session"] = True
 
-    with eff_log.open("wb") as log_handle:
+    with _open_server_log(eff_log) as log_handle:
         popen_kwargs["stdout"] = log_handle
         popen_kwargs["stderr"] = subprocess.STDOUT
         # hygiene: allow detached llama-server daemon intentionally outlives launcher

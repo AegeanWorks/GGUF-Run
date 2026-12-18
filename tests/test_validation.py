@@ -6,6 +6,7 @@ import unittest
 
 from gguf_run.validation import (
     format_url_host,
+    sanitize_text,
     is_loopback_host,
     normalize_bind_host,
     parse_context_value,
@@ -68,6 +69,12 @@ class TestValidation(unittest.TestCase):
             self.assertTrue(is_loopback_host(good), good)
         for bad in ("", "0.0.0.0", "192.168.1.5", "example.com", "::", "not a host"):
             self.assertFalse(is_loopback_host(bad), bad)
+
+    def test_sanitize_text_replaces_controls_but_keeps_tab_newline(self) -> None:
+        self.assertEqual(sanitize_text("ok\tline\nnext"), "ok\tline\nnext")
+        self.assertEqual(sanitize_text("evil\x1b]52;c;x\x07name"), "evil?]52;c;x?name")
+        self.assertEqual(sanitize_text("a\x00b\x9fc"), "a?b?c")
+        self.assertEqual(sanitize_text("plain unicode \u00e9"), "plain unicode \u00e9")
 
     def test_parse_host_port_input_matrix(self) -> None:
         host, port, err = parse_host_port_input("", current_host="127.0.0.1", current_port=8080)

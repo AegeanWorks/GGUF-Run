@@ -94,6 +94,9 @@ def _strip_jsonc(text: str) -> str:
     return "".join(result)
 
 
+MAX_OPENCODE_CONFIG_BYTES = 8 * 1024 * 1024
+
+
 def _load_config_text(
     target: Path,
 ) -> tuple[Optional[dict[str, Any]], str, Optional[str], dict[str, Any]]:
@@ -107,6 +110,8 @@ def _load_config_text(
     if not target.is_file():
         return None, "missing_file", None, meta
     try:
+        if target.stat().st_size > MAX_OPENCODE_CONFIG_BYTES:
+            return None, "invalid_config", "config file is too large", meta
         raw_bytes = target.read_bytes()
     except OSError as exc:
         return None, "read_error", str(exc), meta
@@ -319,12 +324,23 @@ def _reload_suffix(reloaded: bool, code: str, detail: str) -> str:
     return f" (opencode reload failed: {detail})"
 
 
-def _prune_alias(cfg: dict[str, Any], old_alias: Optional[str], new_alias: str) -> None:
-    """Drop a renamed alias entry from every provider block."""
+def _prune_alias(
+    cfg: dict[str, Any],
+    old_alias: Optional[str],
+    new_alias: str,
+    managed_keys: Optional[set[str]] = None,
+) -> None:
+    """Drop a renamed alias entry from gguf-run-managed provider blocks only.
+
+    Unrelated providers in opencode.json may legitimately use the same alias;
+    removing their entries on rename would silently delete another tool's data.
+    """
     if not old_alias or old_alias == new_alias:
         return
     for _container_key, providers in _provider_containers(cfg):
-        for prov_val in providers.values():
+        for prov_key, prov_val in providers.items():
+            if managed_keys is not None and prov_key not in managed_keys:
+                continue
             if not isinstance(prov_val, dict):
                 continue
             models = prov_val.get("models")
@@ -490,7 +506,7 @@ def install_opencode_integration(
         active_key = provider_key
         action_word = "installed"
 
-    _prune_alias(cfg, previous_alias, alias)
+    _prune_alias(cfg, previous_alias, alias, {active_key})
 
     if cfg == original:
         return True, f"OpenCode provider '{active_key}' (model '{alias}' -> {base_url}) already up to date"

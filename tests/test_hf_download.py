@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -571,6 +572,141 @@ class TestHfDownload(unittest.TestCase):
         self.assertIsNone(hf_download._parse_content_range("bytes 0-10/10"))
         self.assertIsNone(hf_download._parse_content_range("whatever"))
         self.assertIsNone(hf_download._parse_content_range("bytes 0-9"))
+
+    def test_hf_co_redirect_allowed_and_superscript_device_rejected(self) -> None:
+        import urllib.request
+
+        handler = hf_download._HfHttpsRedirectHandler()
+        req = urllib.request.Request("https://huggingface.co/org/repo/resolve/main/m.gguf")
+        allowed = handler.redirect_request(req, None, 302, "Found", {}, "https://hf.co/org/repo")
+        self.assertIsNotNone(allowed)
+        with self.assertRaises(ValueError):
+            hf_download._validate_filename("COM\u00b9.gguf")
+        with self.assertRaises(ValueError):
+            hf_download._validate_filename("LPT\u00b2.gguf")
+
+    def test_part_symlink_hardlink_and_lock_are_rejected(self) -> None:
+        dest = self.tmp_dir / "safety"
+        dest.mkdir()
+        final = dest / "m.gguf"
+        part = dest / ".m.gguf.part"
+        lock = dest / ".m.gguf.lock"
+        lock.write_text("busy", encoding="utf-8")
+        with patch("gguf_run.hf_download._http_open") as mock_open:
+            with self.assertRaisesRegex(RuntimeError, "Another download appears to be writing"):
+                hf_download.download_hf_gguf_file("org/repo", "m.gguf", dest)
+        mock_open.assert_not_called()
+        self.assertTrue(lock.exists())
+        lock.unlink()
+
+        # A hard-linked .part is refused before any network or write.
+        victim = dest / "victim.bin"
+        victim.write_bytes(b"do-not-touch")
+        try:
+            os.link(victim, part)
+        except (OSError, AttributeError, NotImplementedError):
+            self.skipTest("hard links are not supported on this filesystem")
+        try:
+            with patch("gguf_run.hf_download._http_open") as mock_open:
+                with self.assertRaisesRegex(RuntimeError, "hard links"):
+                    hf_download.download_hf_gguf_file("org/repo", "m.gguf", dest)
+            mock_open.assert_not_called()
+            self.assertEqual(victim.read_bytes(), b"do-not-touch")
+        finally:
+            part.unlink(missing_ok=True)
+
+        # A symlinked .part is refused as well (skip if symlinks need privileges).
+        target = dest / "elsewhere.bin"
+        target.write_bytes(b"elsewhere")
+        try:
+            os.symlink(target, part)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            try:
+                with self.assertRaisesRegex(RuntimeError, "symlink"):
+                    hf_download.download_hf_gguf_file("org/repo", "m.gguf", dest)
+                self.assertEqual(target.read_bytes(), b"elsewhere")
+            finally:
+                part.unlink(missing_ok=True)
+        self.assertFalse(lock.exists())
+        self.assertFalse(final.exists())
+
+    def test_sidecar_oversized_is_treated_as_missing(self) -> None:
+        from gguf_run.hf_download import MAX_SIDECAR_BYTES
+
+        big = self.tmp_dir / ".m.gguf.part.json"
+        with big.open("wb") as handle:
+            handle.truncate(MAX_SIDECAR_BYTES + 1)
+        self.assertIsNone(hf_download._read_sidecar(big))
+
+    def test_cli_download_cancelled_and_nontty_progress(self) -> None:
+        cfg_path = self.tmp_dir / "cfg.json"
+        dest = self.tmp_dir / "dl"
+        files = [hf_download.HfFile("m.gguf", 100)]
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+
+        def fake_download(repo, name, dest_dir, **kwargs):
+            kwargs["progress"](50, 100)
+            raise hf_download.DownloadCancelled("cancelled mid-transfer")
+
+        with (
+            patch("gguf_run.cli.list_repo_gguf_files", return_value=files),
+            patch("gguf_run.cli.download_hf_gguf_file", side_effect=fake_download),
+            patch("gguf_run.cli.sys.stdout.isatty", return_value=False),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(["--config", str(cfg_path), "--download", "org/repo", "--dest", str(dest)])
+        self.assertEqual(code, 130)
+        self.assertIn("Download cancelled: m.gguf", stderr.getvalue())
+        self.assertIn("rerun to resume", stderr.getvalue())
+        self.assertIn("50%", stdout.getvalue())
+
+        stdout = io.StringIO()
+        work_calls: list[tuple] = []
+
+        def fake_progress_download(repo, name, dest_dir, **kwargs):
+            kwargs["progress"](10, 100)
+            kwargs["progress"](55, 100)
+            kwargs["progress"](100, 100)
+            work_calls.append((repo, name))
+            out = Path(dest_dir) / "m.gguf"
+            Path(dest_dir).mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"GGUF")
+            return out
+
+        with (
+            patch("gguf_run.cli.list_repo_gguf_files", return_value=files),
+            patch("gguf_run.cli.download_hf_gguf_file", side_effect=fake_progress_download),
+            patch("gguf_run.cli.sys.stdout.isatty", return_value=False),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code2 = main([
+                "--config", str(cfg_path), "--models-dir", str(self.tmp_dir),
+                "--download", "org/repo", "--dest", str(dest), "--save-dir",
+            ])
+        self.assertEqual(code2, 0)
+        out = stdout.getvalue()
+        self.assertIn("10%", out)
+        self.assertIn("100%", out)
+
+    def test_cli_download_save_dir_persists_implicit_config_dest(self) -> None:
+        cfg_path = self.tmp_dir / "cfg.json"
+        models_dir = self.tmp_dir / "configured_models"
+        models_dir.mkdir()
+        cfg_path.write_text(json.dumps({"models_dirs": [str(models_dir)]}), encoding="utf-8")
+        files = [hf_download.HfFile("m.gguf", 16)]
+        with (
+            patch("gguf_run.cli.list_repo_gguf_files", return_value=files),
+            patch("gguf_run.cli.download_hf_gguf_file", return_value=models_dir / "m.gguf"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main(["--config", str(cfg_path), "--download", "org/repo", "--save-dir"])
+        self.assertEqual(code, 0)
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertIn(str(models_dir.resolve()), saved["models_dirs"])
 
 
 if __name__ == "__main__":

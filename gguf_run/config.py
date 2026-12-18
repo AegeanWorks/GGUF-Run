@@ -22,6 +22,7 @@ from gguf_run.validation import (
 )
 
 CONFIG_FORMAT_VERSION = 1
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
 _GEOMETRY_RE = re.compile(r"^\d+x\d+(?:[+-]\d+[+-]\d+)?$")
 
 
@@ -211,6 +212,16 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
     if not target.is_file():
         return AppConfig()
     try:
+        if target.stat().st_size > MAX_CONFIG_BYTES:
+            _warn(
+                f"config {target} is unexpectedly large (over {MAX_CONFIG_BYTES} bytes). "
+                "Why: a real config is a few kilobytes; a huge file is corrupt or not ours. "
+                "Fix: inspect/remove the file; it was left untouched and defaults are used."
+            )
+            return AppConfig()
+    except OSError:
+        pass
+    try:
         text = target.read_text(encoding="utf-8-sig")
     except OSError as exc:
         _warn(
@@ -266,6 +277,8 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
 
 def _existing_format_version(target: Path) -> Optional[int]:
     try:
+        if target.stat().st_size > MAX_CONFIG_BYTES:
+            return None
         raw = json.loads(target.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None

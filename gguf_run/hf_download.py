@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import time
 from typing import Any, Callable, Optional
 import urllib.error
 import urllib.parse
@@ -62,7 +64,11 @@ class _HfHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         parsed = urllib.parse.urlparse(newurl)
         host = (parsed.hostname or "").lower()
-        allowed = host == "huggingface.co" or host.endswith(".huggingface.co") or host.endswith(".hf.co")
+        allowed = (
+            host in ("huggingface.co", "hf.co")
+            or host.endswith(".huggingface.co")
+            or host.endswith(".hf.co")
+        )
         if parsed.scheme != "https" or not allowed:
             raise urllib.error.URLError(f"Blocked redirect outside Hugging Face: {host or newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -130,6 +136,8 @@ def _validate_filename(filename: str) -> str:
                 "Why: file name components cannot end with a space or dot on Windows. Fix: choose another file."
             )
         base = part.split(".", 1)[0].strip().upper()
+        # Windows also treats COM¹/COM²/COM³ and LPT¹/²/³ as device names.
+        base = base.translate(str.maketrans("¹²³", "123"))
         if base in _WINDOWS_RESERVED_NAMES:
             raise ValueError(
                 f"Unsafe GGUF filename: {filename}. "
@@ -156,10 +164,15 @@ def _sidecar_path(part_path: Path) -> Path:
     return part_path.with_name(part_path.name + ".json")
 
 
+MAX_SIDECAR_BYTES = 64 * 1024
+
+
 def _read_sidecar(path: Path) -> Optional[dict[str, Any]]:
     try:
+        if path.stat().st_size > MAX_SIDECAR_BYTES:
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -265,6 +278,98 @@ def list_repo_gguf_files(repo_id: str, *, timeout: float = 15.0) -> list[HfFile]
     return files
 
 
+def _ensure_part_safe(part_path: Path) -> None:
+    """Reject symlinks, hard links and non-regular files at the `.part` path."""
+    try:
+        st = os.lstat(part_path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not inspect partial file {part_path}: {exc}. Fix: remove it and retry."
+        ) from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(
+            f"Refusing to use partial file {part_path}: it is a symlink. "
+            "Why: a symlink there could redirect the download into another file. Fix: delete the link and retry."
+        )
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(
+            f"Refusing to use partial file {part_path}: it is not a regular file. Fix: remove that path and retry."
+        )
+    if st.st_nlink > 1:
+        raise RuntimeError(
+            f"Refusing to use partial file {part_path}: it has {st.st_nlink} hard links. "
+            "Why: another file may share the inode and would be overwritten. Fix: remove the links and retry."
+        )
+
+
+@contextlib.contextmanager
+def _open_part_for_write(part_path: Path, *, append: bool):
+    _ensure_part_safe(part_path)
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    flags |= os.O_APPEND if append else os.O_TRUNC
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(part_path), flags, 0o600)
+    except OSError as exc:
+        raise RuntimeError(f"Could not open partial file {part_path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+            raise RuntimeError(
+                f"Refusing to write partial file {part_path}: it is not a private regular file. "
+                "Fix: delete it and retry."
+            )
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            yield handle
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def _download_lock(final_path: Path):
+    """Serialize downloads of the same target across processes with an exclusive lock file."""
+    lock_path = final_path.with_name(f".{final_path.name}.lock")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    acquired = False
+    for _attempt in range(2):
+        try:
+            fd = os.open(str(lock_path), flags, 0o600)
+            os.close(fd)
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > 24 * 3600:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            raise RuntimeError(
+                f"Another download appears to be writing {final_path.name}. "
+                f"Why: lock file {lock_path} exists. "
+                "Fix: wait for the other download to finish, or delete the lock file if none is running."
+            )
+        except OSError as exc:
+            raise RuntimeError(f"Could not create download lock {lock_path}: {exc}") from exc
+    if not acquired:
+        raise RuntimeError(f"Could not acquire download lock {lock_path}. Fix: delete it and retry.")
+    try:
+        yield
+    finally:
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
+
+
 def download_hf_gguf_file(
     repo_id: str,
     filename: str,
@@ -285,8 +390,41 @@ def download_hf_gguf_file(
     a `Range` resume must be confirmed by a matching `Content-Range` or it is
     restarted once from byte zero. The finished file must start with the GGUF
     magic and match the expected size/SHA-256 (when the repo listing exposes
-    them) before the atomic replace.
+    them) before the atomic replace. An exclusive lock file prevents two
+    processes from writing the same target, and symlink/hard-link `.part`
+    paths are rejected.
     """
+    repo = parse_repo_id(repo_id)
+    rel_name = _validate_filename(filename)
+    local_name = rel_name.replace("/", "__")
+    target_dir = dest_dir.expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with _download_lock(target_dir / local_name):
+        return _download_hf_gguf_file_locked(
+            repo_id,
+            filename,
+            dest_dir,
+            progress=progress,
+            timeout=timeout,
+            resume=resume,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            cancel=cancel,
+        )
+
+
+def _download_hf_gguf_file_locked(
+    repo_id: str,
+    filename: str,
+    dest_dir: Path,
+    *,
+    progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    timeout: float = 30.0,
+    resume: bool = True,
+    expected_size: Optional[int] = None,
+    expected_sha256: Optional[str] = None,
+    cancel: Optional[Callable[[], bool]] = None,
+) -> Path:
     repo = parse_repo_id(repo_id)
     rel_name = _validate_filename(filename)
     local_name = rel_name.replace("/", "__")
@@ -307,6 +445,7 @@ def download_hf_gguf_file(
     final_path = target_dir / local_name
     part_path = target_dir / f".{local_name}.part"
     sidecar = _sidecar_path(part_path)
+    _ensure_part_safe(part_path)
 
     existing = 0
     known_size = expected_size
@@ -349,6 +488,7 @@ def download_hf_gguf_file(
     hasher = hashlib.sha256() if expected_sha is not None else None
     if existing > 0 and hasher is not None:
         try:
+            _ensure_part_safe(part_path)
             with part_path.open("rb") as prefix:
                 while True:
                     block = prefix.read(DOWNLOAD_CHUNK_BYTES)
@@ -413,7 +553,7 @@ def download_hf_gguf_file(
                 if total is None and expected_size is not None:
                     total = expected_size
                 downloaded = existing if mode == "ab" else 0
-                with part_path.open(mode) as out:
+                with _open_part_for_write(part_path, append=(mode == "ab")) as out:
                     while True:
                         if cancel is not None and cancel():
                             raise DownloadCancelled(
@@ -489,6 +629,7 @@ def download_hf_gguf_file(
             ) from exc
 
     try:
+        _ensure_part_safe(part_path)
         with part_path.open("rb") as handle:
             magic = handle.read(4)
     except OSError as exc:

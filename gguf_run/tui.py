@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from gguf_run.validation import sanitize_text
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _VT_ENABLED = False
 _VT_CHECKED = False
@@ -153,8 +155,22 @@ def render_banner(version: str, subtitle: str = "Local llama-server launcher & V
     return lines
 
 
+def _sanitize_styled(line: str) -> str:
+    """Strip terminal control characters while keeping our own SGR styling."""
+    escapes = _ANSI_RE.findall(line)
+    parts = _ANSI_RE.split(line)
+    out: list[str] = []
+    for index, part in enumerate(parts):
+        out.append(sanitize_text(part))
+        if index < len(escapes):
+            out.append(escapes[index])
+    return "".join(out)
+
+
 def render_box(title: str, body_lines: list[str], *, min_width: int = 74) -> list[str]:
     """Render a clean ASCII framed box that aligns even with ANSI color codes."""
+    title = _sanitize_styled(title)
+    body_lines = [_sanitize_styled(line) for line in body_lines]
     inner_w = max(min_width, visible_len(title) + 4, *(visible_len(line) + 2 for line in body_lines))
     top_label = f" {title} " if title else ""
     dashes = max(0, inner_w - visible_len(top_label) - 1)

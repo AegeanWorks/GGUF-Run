@@ -224,6 +224,76 @@ class TestGgufMeta(unittest.TestCase):
         self.assertIsNone(gguf_meta._read_value(v, gguf_meta._TYPE_ARRAY))
         self.assertEqual(v.read(), b"END")
 
+    def test_header_budgets_stop_crafted_files_quickly(self) -> None:
+        import time
+
+        from gguf_run import gguf_meta
+
+        budget = gguf_meta._HeaderBudget()
+        with self.assertRaisesRegex(ValueError, "skip budget"):
+            budget.skip(gguf_meta.MAX_TOTAL_SKIP_BYTES + 1)
+        with self.assertRaisesRegex(ValueError, "metadata budget"):
+            gguf_meta._HeaderBudget().keep(gguf_meta.MAX_TOTAL_KEPT_BYTES + 1)
+        elem_budget = gguf_meta._HeaderBudget()
+        for _ in range(gguf_meta.MAX_TOTAL_SKIP_ELEMENTS):
+            elem_budget.element()
+        with self.assertRaisesRegex(ValueError, "array budget"):
+            elem_budget.element()
+
+        # Tiny crafted file declaring a 100 MB string inside a skipped array:
+        # the aggregate budget trips before any seek/read.
+        huge_len = gguf_meta.MAX_TOTAL_SKIP_BYTES + 10
+        array_payload = struct.pack("<IQ", 8, 1) + struct.pack("<Q", huge_len)
+        payload = build_synthetic_gguf([
+            ("tokenizer.ggml.tokens", 9, array_payload),
+            ("general.name", 8, _pack_gguf_str("Should Not Reach")),
+        ])
+        path = self.tmp_dir / "crafted.gguf"
+        path.write_bytes(payload)
+        started = time.monotonic()
+        meta = read_gguf_metadata(path)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0)
+        # The scan stopped at the budget: the later metadata key was not reached.
+        self.assertEqual(meta.display_name, "crafted")
+        self.assertIsNone(meta.block_count)
+
+        # Many wanted metadata strings exceeding the kept-byte aggregate budget.
+        entries: list[tuple[str, int, bytes]] = []
+        big_string = struct.pack("<Q", gguf_meta.MAX_STRING_BYTES) + (b"z" * gguf_meta.MAX_STRING_BYTES)
+        for index in range(5):
+            entries.append((f"m{index}.block_count", 8, big_string))
+        kept_path = self.tmp_dir / "kept_budget.gguf"
+        kept_path.write_bytes(build_synthetic_gguf(entries))
+        meta_kept = read_gguf_metadata(kept_path)
+        # Parsed part of the header but retained at most the budgeted bytes.
+        self.assertTrue(meta_kept.header_parsed)
+        self.assertLess(len(kept_path.read_bytes()), 7 * 1024 * 1024)
+
+    def test_display_name_and_fallback_are_sanitized(self) -> None:
+        payload = build_synthetic_gguf([
+            ("general.name", 8, _pack_gguf_str("Evil\x1b]52;c;ZXZpbA==\x07Model")),
+        ])
+        path = self.tmp_dir / "evil.gguf"
+        path.write_bytes(payload)
+        meta = read_gguf_metadata(path)
+        self.assertEqual(meta.display_name, "Evil?]52;c;ZXZpbA==?Model")
+        self.assertNotIn("\x1b", meta.display_name)
+        self.assertNotIn("\x07", meta.display_name)
+
+        bad_name = self.tmp_dir / "bad\x1b]52;x.gguf"
+        meta_bad = read_gguf_metadata(bad_name)
+        self.assertNotIn("\x1b", meta_bad.display_name)
+
+    def test_extract_hf_repo_id_rejects_dot_segments(self) -> None:
+        from gguf_run.gguf_meta import extract_hf_repo_id
+
+        self.assertIsNone(extract_hf_repo_id("https://huggingface.co/../api"))
+        self.assertIsNone(extract_hf_repo_id("https://huggingface.co/./repo"))
+        self.assertIsNone(extract_hf_repo_id("https://huggingface.co/owner/.."))
+        self.assertIsNone(extract_hf_repo_id("https://huggingface.co/owner/"))
+        self.assertEqual(extract_hf_repo_id("https://huggingface.co/owner/repo.git"), "owner/repo.git")
+
 
 if __name__ == "__main__":
     unittest.main()

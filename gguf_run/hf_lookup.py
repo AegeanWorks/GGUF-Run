@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any, Optional
 import urllib.error
 import urllib.parse
@@ -23,6 +24,7 @@ HF_ALLOWED_HOST = "huggingface.co"
 MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
 DEFAULT_TIMEOUT_SECONDS = 1.5
 MAX_UNCACHED_LOOKUPS_PER_RUN = 6
+MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024
 _CACHE_WRITE_LOCK = threading.Lock()
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
 _QUANT_STRIP_RE = re.compile(
@@ -49,8 +51,10 @@ def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
     if not cache_path.is_file():
         return {}
     try:
+        if cache_path.stat().st_size > MAX_CACHE_FILE_BYTES:
+            return {}
         data = json.loads(cache_path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -233,14 +237,19 @@ def enrich_models_with_hf(
             if callable(on_progress):
                 on_progress(f"Checking Hugging Face metadata for {len(to_fetch)} new model(s)...")
             workers = min(6, len(to_fetch))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
+            pool = ThreadPoolExecutor(max_workers=workers)
+            # Overall deadline: a hung worker must not keep the scan waiting
+            # (ThreadPoolExecutor's context manager joins every thread).
+            deadline = time.monotonic() + timeout + 1.0
+            try:
                 future_map = {
                     key: pool.submit(fetch_hf_model_info, meta, timeout=timeout)
                     for key, meta in to_fetch.items()
                 }
                 for key, fut in future_map.items():
+                    remaining = max(0.0, deadline - time.monotonic())
                     try:
-                        info = fut.result(timeout=timeout + 1.0)
+                        info = fut.result(timeout=remaining)
                     except FetchError:
                         # Transient outage: leave the key uncached so the next
                         # run retries instead of remembering "not found".
@@ -264,6 +273,8 @@ def enrich_models_with_hf(
                         entry = {"not_found": True}
                     cache[key] = entry
                     fetched_entries[key] = entry
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
             if fetched_entries:
                 try:

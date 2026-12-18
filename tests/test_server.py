@@ -10,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 import urllib.error
+import urllib.request
 
+import gguf_run.server as server_module
 from gguf_run.server import (
     _force_kill_pid,
     _is_pid_running,
@@ -489,6 +491,56 @@ class TestServerLifecycle(unittest.TestCase):
         with patch("gguf_run.server.check_health", return_value=(False, "unreachable")):
             stopped = get_server_status(state_path=state_path)
         self.assertFalse(stopped["running"])
+
+    def test_check_health_blocks_redirects(self) -> None:
+        handler = server_module._NoRedirectHandler()
+        req = urllib.request.Request("http://127.0.0.1:8080/health")
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://evil.example/health")
+        opener = server_module._no_proxy_opener()
+        self.assertTrue(any(isinstance(h, server_module._NoRedirectHandler) for h in opener.handlers))
+        # Empty ProxyHandler({}) disables env proxies; no ProxyHandler ends up registered.
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers))
+
+    def test_tail_log_redacts_secrets_and_control_chars(self) -> None:
+        log_path = self.tmp_dir / "server.log"
+        log_path.write_bytes(
+            b"argv: llama-server --api-key=supersecret --alias m\n"
+            b"cmd --token abc123 --parallel 2\n"
+            b"evil \x1b]52;c;ZGF0YQ==\x07 title\n"
+        )
+        tail = _tail_log(log_path)
+        self.assertNotIn("supersecret", tail)
+        self.assertNotIn("abc123", tail)
+        self.assertIn("--api-key=<redacted>", tail)
+        self.assertIn("--token <redacted>", tail)
+        self.assertNotIn("\x1b", tail)
+        self.assertNotIn("\x07", tail)
+        self.assertIn("evil ?]52", tail)
+
+    def test_terminate_pid_rechecks_identity_before_signaling(self) -> None:
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=False) as mock_alive,
+            patch("gguf_run.server.os.kill") as mock_kill,
+        ):
+            self.assertFalse(server_module._terminate_pid(4321))
+            mock_alive.assert_called_once_with(4321, require_llama_server=True)
+            mock_kill.assert_not_called()
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+            patch("gguf_run.server.os.kill") as mock_kill,
+        ):
+            self.assertTrue(server_module._terminate_pid(4321))
+            mock_kill.assert_called_once_with(4321, signal.SIGTERM)
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+            patch("gguf_run.server.os.kill", side_effect=OSError("gone")),
+        ):
+            self.assertFalse(server_module._terminate_pid(4321))
+        self.assertFalse(server_module._terminate_pid(0))
 
 
 if __name__ == "__main__":

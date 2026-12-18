@@ -403,6 +403,18 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(cfg_path.exists())
 
+    def test_render_box_strips_escape_injection_but_keeps_our_styling(self) -> None:
+        with patch("gguf_run.tui.colors_enabled", return_value=True):
+            lines = tui.render_box(
+                "Evil\x1b]52;c;ZXZpbA==\x07", ["body \x1b[31mcolored\x1b[0m \x1b]0;title\x07"]
+            )
+        joined = "\n".join(lines)
+        self.assertNotIn("\x07", joined)
+        self.assertNotIn("\x1b]52", joined)
+        self.assertNotIn("\x1b]0", joined)
+        self.assertIn("\x1b[31mcolored\x1b[0m", joined)
+        self.assertEqual(len({tui.visible_len(line) for line in lines}), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

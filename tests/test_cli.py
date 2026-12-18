@@ -413,7 +413,15 @@ class TestCli(unittest.TestCase):
         self.assertTrue(kwargs["flash_attn"])
         self.assertEqual(kwargs["extra_args"], ("--parallel", "2"))
         self.assertEqual(kwargs["wait_ready_seconds"], 45.0)
-        info["sync"].assert_called_once_with("Tiny", ctx=4096, alias="mymodel", host="0.0.0.0", port=8090)
+        info["sync"].assert_called_once_with(
+            "Tiny",
+            ctx=4096,
+            alias="mymodel",
+            host="0.0.0.0",
+            port=8090,
+            config_path=None,
+            reload_client=True,
+        )
         info["open"].assert_called_once_with("http://0.0.0.0:8090")
         saved = load_config(path=info["cfg_path"])
         self.assertEqual(saved.alias, "mymodel")
@@ -594,6 +602,97 @@ class TestCli(unittest.TestCase):
             code = main(["--config", str(cfg_path), "--models-dir", str(self.tmp_dir), "--no-hf"])
         self.assertEqual(code, 2)
         self.assertIn("No model specified", stderr.getvalue())
+
+    def test_cli_stop_all_alone_stops_servers(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.stop_server", return_value=[42]) as mock_stop,
+            contextlib.redirect_stdout(out),
+        ):
+            code = main(["--config", str(cfg_path), "--stop-all"])
+        self.assertEqual(code, 0)
+        mock_stop.assert_called_once()
+        self.assertTrue(mock_stop.call_args.kwargs["stop_all_llama_servers"])
+        self.assertIn("PID 42", out.getvalue())
+
+    def test_cli_setup_opencode_wires_config_and_no_reload(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        oc_path = self.tmp_dir / "opencode.json"
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.install_opencode_integration", return_value=(True, "linked")) as mock_install,
+            contextlib.redirect_stdout(out),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--setup-opencode",
+                "--opencode-config", str(oc_path),
+                "--no-reload",
+                "--alias", "mymodel",
+                "--host", "::1",
+                "--port", "8099",
+                "--ctx", "8192",
+            ])
+        self.assertEqual(code, 0)
+        mock_install.assert_called_once_with(
+            host="::1",
+            port=8099,
+            ctx=8192,
+            alias="mymodel",
+            config_path=oc_path,
+            reload_client=False,
+        )
+        self.assertIn("linked", out.getvalue())
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code_empty = main(["--config", str(cfg_path), "--setup-opencode", "--opencode-config", "  "])
+        self.assertEqual(code_empty, 2)
+        self.assertIn("Invalid --opencode-config", stderr.getvalue())
+
+    def test_cli_launch_passes_opencode_config_and_reload_flag(self) -> None:
+        model_file, cfg_path, fake_hw, fake_fit = self._launch_fixture()
+        oc_path = self.tmp_dir / "custom_opencode.json"
+        handle = ServerHandle(
+            pid=11, model_path=str(model_file), model_name="Tiny", host="127.0.0.1",
+            port=8080, ctx=4096, gpu_layers=10, alias="mymodel",
+            log_path=str(self.tmp_dir / "s.log"), ready=True,
+        )
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            patch("gguf_run.cli.estimate_fit", return_value=fake_fit),
+            patch("gguf_run.cli.resolve_model_choice", return_value=read_gguf_metadata(model_file)),
+            patch("gguf_run.cli.stop_server"),
+            patch("gguf_run.cli.start_server", return_value=handle),
+            patch("gguf_run.cli.sync_opencode_config", return_value=(True, "ok")) as mock_sync,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--models-dir", str(self.tmp_dir),
+                "--model", "tiny",
+                "--opencode-config", str(oc_path),
+                "--no-reload",
+                "--no-hf",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(mock_sync.call_args.kwargs["config_path"], oc_path)
+        self.assertFalse(mock_sync.call_args.kwargs["reload_client"])
+
+    def test_cli_secret_server_arg_warns(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        stderr = io.StringIO()
+        with (
+            patch("gguf_run.cli.get_server_status", return_value={"running": False, "ready": False, "health": "unreachable", "host": "127.0.0.1", "port": 8080}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(["--config", str(cfg_path), "--status", "--server-arg=--api-key", "--server-arg", "secret"])
+        self.assertEqual(code, 0)
+        self.assertIn("API key is passed via --server-arg", stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
 from gguf_run.hf_download import (
+    DownloadCancelled,
     HfFile,
     download_hf_gguf_file,
     list_repo_gguf_files,
@@ -42,6 +43,7 @@ from gguf_run.validation import (
     is_loopback_host,
     parse_context_value,
     parse_port_value,
+    sanitize_text,
     to_int_strict,
     validate_alias,
     validate_host,
@@ -325,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stop-all",
         action="store_true",
-        help="With --stop or launch, stop all llama-server processes on this machine.",
+        help="Stop all llama-server processes on this machine (implies --stop when used alone; also applies with --stop or launch).",
     )
     parser.add_argument(
         "--flash-attn",
@@ -392,6 +394,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Install or update the single reusable OpenCode/T3 local-model provider in opencode.json.",
     )
     parser.add_argument(
+        "--opencode-config",
+        metavar="PATH",
+        help="Target opencode.json for --setup-opencode and client sync (default: ~/.config/opencode/opencode.json).",
+    )
+    parser.add_argument(
+        "--no-reload",
+        action="store_true",
+        help="Do not run 'opencode reload' after updating opencode.json.",
+    )
+    parser.add_argument(
         "--download",
         metavar="REPO",
         help="Download GGUF model file(s) from a Hugging Face repo id or URL (e.g. Qwen/Qwen2.5-7B-Instruct-GGUF).",
@@ -455,16 +467,16 @@ def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: 
                 if len(candidates) == 1:
                     match = candidates[0]
                 elif len(candidates) > 1:
-                    print(f"Error: File '{raw}' is ambiguous in this repo.", file=sys.stderr)
+                    print(f"Error: File '{sanitize_text(raw)}' is ambiguous in this repo.", file=sys.stderr)
                     for f in candidates:
-                        print(f"  {f.name}", file=sys.stderr)
+                        print(f"  {sanitize_text(f.name)}", file=sys.stderr)
                     print("Fix: pass the full path inside the repo, e.g. --hf-file subdir/model.gguf.", file=sys.stderr)
                     return None
             if match is None:
-                print(f"Error: File '{raw}' not found in repo.", file=sys.stderr)
+                print(f"Error: File '{sanitize_text(raw)}' not found in repo.", file=sys.stderr)
                 print("Available GGUF files:", file=sys.stderr)
                 for f in files:
-                    print(f"  {f.name} ({_format_size(f.size_bytes)})", file=sys.stderr)
+                    print(f"  {sanitize_text(f.name)} ({_format_size(f.size_bytes)})", file=sys.stderr)
                 return None
             chosen.append(match)
         return list({f.name: f for f in chosen}.values())
@@ -479,12 +491,12 @@ def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: 
         )
         print("Available GGUF files:", file=sys.stderr)
         for f in files:
-            print(f"  {f.name} ({_format_size(f.size_bytes)})", file=sys.stderr)
+            print(f"  {sanitize_text(f.name)} ({_format_size(f.size_bytes)})", file=sys.stderr)
         return None
 
     print("\nGGUF files in repository:")
     for idx, f in enumerate(files, start=1):
-        print(f"  [{idx}] {f.name}  ({_format_size(f.size_bytes)})")
+        print(f"  [{idx}] {sanitize_text(f.name)}  ({_format_size(f.size_bytes)})")
     try:
         answer = input("Select file number (or 'a' for all, Enter = 1): ").strip().lower()
     except EOFError:
@@ -502,6 +514,8 @@ def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: 
 
 def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
     if args.hf_search is not None:
+        if args.save_dir:
+            print("Warning: --save-dir has no effect with --hf-search.", file=sys.stderr)
         try:
             repos = search_hf_gguf_models(args.hf_search)
         except Exception as exc:
@@ -511,9 +525,9 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
             print(json.dumps({"query": args.hf_search, "repos": repos}, indent=2))
         elif repos:
             for repo in repos:
-                print(repo)
+                print(sanitize_text(repo))
         else:
-            print(f"No GGUF repositories found for '{args.hf_search}'.")
+            print(f"No GGUF repositories found for '{sanitize_text(args.hf_search)}'.")
         return 0
 
     try:
@@ -552,7 +566,8 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
     is_tty = sys.stdout.isatty()
     saved_paths: list[Path] = []
     for file in chosen:
-        print(f"Downloading {file.name} ({_format_size(file.size_bytes)}) -> {dest_dir}", flush=True)
+        display_name = sanitize_text(file.name)
+        print(f"Downloading {display_name} ({_format_size(file.size_bytes)}) -> {dest_dir}", flush=True)
         last_pct = -1
         last_chunk = -1
 
@@ -560,7 +575,8 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
             nonlocal last_pct, last_chunk
             if total and total > 0:
                 pct = int(downloaded * 100 / total)
-                if pct >= last_pct + 5 or downloaded == total:
+                step = 5 if is_tty else 10
+                if pct >= last_pct + step or downloaded == total:
                     last_pct = pct
                     if is_tty:
                         print(
@@ -568,11 +584,19 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
                             end="",
                             flush=True,
                         )
-            elif is_tty:
+                    else:
+                        print(
+                            f"  {pct:3d}%  {display_name}  {_format_size(downloaded)} / {_format_size(total)}",
+                            flush=True,
+                        )
+            else:
                 chunk_idx = downloaded // DOWNLOAD_PROGRESS_STEP
                 if chunk_idx != last_chunk:
                     last_chunk = chunk_idx
-                    print(f"\r  {_format_size(downloaded)} downloaded", end="", flush=True)
+                    if is_tty:
+                        print(f"\r  {_format_size(downloaded)} downloaded", end="", flush=True)
+                    else:
+                        print(f"  {_format_size(downloaded)} downloaded ({display_name})", flush=True)
 
         part_hint = dest_dir / f".{file.name.replace('/', '__')}.part"
         try:
@@ -584,32 +608,41 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
                 expected_size=file.size_bytes,
                 expected_sha256=file.sha256,
             )
+        except DownloadCancelled:
+            if is_tty:
+                print("")
+            print(
+                f"Download cancelled: {display_name}. Partial file kept at {part_hint}; rerun to resume.",
+                file=sys.stderr,
+            )
+            return 130
         except KeyboardInterrupt:
             if is_tty:
                 print("")
             print(
-                f"Download cancelled: {file.name}. Partial file kept at {part_hint}; rerun to resume.",
+                f"Download cancelled: {display_name}. Partial file kept at {part_hint}; rerun to resume.",
                 file=sys.stderr,
             )
             return 130
         except Exception as exc:
             if is_tty:
                 print("")
-            print(f"Error: Download failed for {file.name}: {exc}", file=sys.stderr)
+            print(f"Error: Download failed for {display_name}: {exc}", file=sys.stderr)
             return 1
         if is_tty:
             print("")
         saved_paths.append(path)
         print(f"Saved: {path}", flush=True)
     print(f"Downloaded {len(saved_paths)} file(s) to {dest_dir}. Run --list to inspect fit.")
-    if args.save_dir and (args.models_dirs or args.dest is not None):
+    if args.save_dir:
         saved_dirs = [
             str(Path(d).expanduser().resolve())
             for d in (args.models_dirs or [])
             if Path(d).expanduser().is_dir()
         ]
-        if args.dest is not None:
-            saved_dirs.append(str(dest_dir.resolve()))
+        # Persist the actual download destination too, even when it came from
+        # config rather than an explicit --dest/--models-dir.
+        saved_dirs.append(str(dest_dir.expanduser().resolve()))
         merged = tuple(dict.fromkeys([*cfg.models_dirs, *saved_dirs]))
         if merged != cfg.models_dirs:
             cfg = replace(cfg, models_dirs=merged)
@@ -687,6 +720,23 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.opencode_config is not None and not args.opencode_config.strip():
+        print(
+            "Error: Invalid --opencode-config ''. Why: path must not be empty. "
+            "Fix: pass the opencode.json path or omit the option.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if any(
+        str(a).split("=", 1)[0].strip().lower() in ("--api-key", "--api-key-file")
+        for a in args.server_args
+    ):
+        print(
+            "Warning: an API key is passed via --server-arg; it is visible in the process list "
+            "and may appear in server logs. Prefer a key-file or restrict server access to loopback.",
+            file=sys.stderr,
+        )
 
     mode_flags = [
         ("--list", args.list),
@@ -700,6 +750,10 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         ("--hf-search", args.hf_search is not None),
     ]
     active_modes = [name for name, present in mode_flags if present]
+    if args.stop_all and not active_modes and not args.gui and not args.cli and not args.interactive:
+        # `--stop-all` on its own means "stop all llama-server processes".
+        args.stop = True
+        active_modes = ["--stop"]
     if len(active_modes) > 1:
         print(
             f"Error: {', '.join(active_modes)} cannot be combined. "
@@ -815,6 +869,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 ("--stop-all", args.stop_all),
                 ("--save-dir", args.save_dir),
                 ("--json", args.as_json),
+                ("--opencode-config", args.opencode_config is not None),
+                ("--no-reload", args.no_reload),
             )
             if flag
         )
@@ -871,6 +927,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             port=port,
             ctx=ctx,
             alias=alias,
+            config_path=Path(args.opencode_config).expanduser() if args.opencode_config else None,
+            reload_client=not args.no_reload,
         )
         print(msg if ok else f"Error: {msg}", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
@@ -992,7 +1050,12 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         menu_notice: Optional[str] = None
         while selected_meta is None:
             srv_status = get_server_status(host=host, port=port)
-            oc_status = get_opencode_integration_status(alias=alias, host=host, port=port)
+            oc_status = get_opencode_integration_status(
+                alias=alias,
+                host=host,
+                port=port,
+                config_path=Path(args.opencode_config).expanduser() if args.opencode_config else None,
+            )
             action = prompt_main_menu_action(
                 cfg,
                 srv_status,
@@ -1027,6 +1090,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     port=port,
                     ctx=ctx,
                     alias=alias,
+                    config_path=Path(args.opencode_config).expanduser() if args.opencode_config else None,
+                    reload_client=not args.no_reload,
                 )
                 menu_notice = msg if ok else f"OpenCode setup failed: {msg}"
                 continue
@@ -1292,6 +1357,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             alias=alias,
             host=host,
             port=port,
+            config_path=Path(args.opencode_config).expanduser() if args.opencode_config else None,
+            reload_client=not args.no_reload,
         )
         if synced:
             sync_note = f"  Client sync: {msg}"

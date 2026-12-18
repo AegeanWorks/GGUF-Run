@@ -1416,8 +1416,21 @@ def launch_gui(
             if not current.is_file():
                 _set_status("Log file does not exist yet.", "warn")
                 return
+            # server.json is state: only open a .log file inside the gguf-run
+            # config folder so a tampered state path cannot ShellExecute an exe.
             try:
-                _open_in_file_manager(current)
+                resolved = current.resolve()
+                resolved.relative_to(default_log_path().parent.resolve())
+            except (OSError, ValueError):
+                _set_status(
+                    "Refusing to open a log path outside the gguf-run config folder.", "warn"
+                )
+                return
+            if resolved.suffix.lower() != ".log":
+                _set_status("Refusing to open a non-.log path.", "warn")
+                return
+            try:
+                _open_in_file_manager(resolved)
             except Exception as exc:
                 _set_status(f"Could not open log file: {exc}", "error")
 
