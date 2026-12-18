@@ -1,20 +1,14 @@
 {
   "active_task": {
-    "active_phase": 2,
+    "active_phase": 4,
     "continuations": [],
-    "impact_assessment": {
-      "benefits": "Fresh/blank OpenCode configs install without crashing, corrupt or newer configs are never silently overwritten, IPv6 links produce valid URLs, status surfaces mismatch/duplicate/read errors, CLI/settings validation is consistent and Unicode digits no longer crash",
-      "mitigation": "all changes confined to gguf-run Python modules and tests; 112 unit tests pass; 6/6 AIKit gates pass before commit",
-      "risks": "contract: config.json gains format_version and .bak on save; invalid stored host/alias/ctx are normalized on load; --host/--alias/--gpu-layers validated; settings menu accepts bare IPv6/host-only/port-only endpoint input; opencode status uses mtime cache and endpoint_mismatch flag; dependency: none; concurrency: status cache guarded by a lock; state: config _extra preserves unknown keys, GUI initial_values reset after save",
-      "why": "Apply verified findings from the GGUF-Run client-sync, config and settings-menu review subagent"
-    },
-    "last_phase": "phase 2",
-    "lease_until": 1797587628.24012,
+    "last_phase": "phase 4",
+    "lease_until": 1797587646.49675,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "in_progress",
     "task_id": "T24",
-    "updated_at": 1797580428.24012,
+    "updated_at": 1797580446.49675,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -23,23 +17,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T17' completed successfully.",
-      "head": "8121a5f8ff40fb9d0c17e79810b1b028bedd4e49",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T17",
-      "timestamp": 1797415825.25356,
-      "timestamp_str": "2026-12-16 13:10:25"
-    },
     {
       "agent": "kilo:t3",
       "description": "[1/2] Apply remaining GUI/hardware audit items: persist flash_attn preference in AppConfig and GUI, remove dead Windows perf VRAM probe, include purgeable pages in macOS free RAM; index ADR register for new gate",
@@ -410,6 +387,24 @@
       "task_id": "T24",
       "timestamp": 1797580428.24012,
       "timestamp_str": "2026-12-18 10:53:48",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[1/1] 6/6 AIKit gates passed (112 tests); client-sync, config and settings review fixes verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T24",
+      "timestamp": 1797580446.49675,
+      "timestamp_str": "2026-12-18 10:54:06",
       "workspaces": [
         {
           "name": "gguf-run",

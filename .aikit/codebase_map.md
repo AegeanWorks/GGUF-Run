@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `26`
-- **Total Classes**: `25`
-- **Total Top-Level Functions**: `155`
-- **Total Class Methods**: `123`
-- **Total Source Lines**: `10359`
+- **Total Python Modules**: `27`
+- **Total Classes**: `26`
+- **Total Top-Level Functions**: `167`
+- **Total Class Methods**: `137`
+- **Total Source Lines**: `11163`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`26` module(s))
+- **Indexed**: python (`27` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -48,10 +48,9 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `1311` lines
+**Size**: `1319` lines
 
 **Functions:**
-- `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
 - `def format_ctx(tokens)` - *Format a context size concisely (e.g., 16384 -> '16k', 131072 -> '128k').*
 - `def _truncate(text, width)`
 - `def _pick_folder_dialog()` - *Open a native OS folder picker via tkinter if available.*
@@ -75,22 +74,26 @@
 ### [`gguf_run/client_sync.py`](gguf_run/client_sync.py)
 > *Optional auto-detected and one-click client config sync (OpenCode / T3 Code).*
 
-**Size**: `465` lines
+**Size**: `578` lines
 
 **Functions:**
 - `def default_opencode_config_path()`
 - `def _strip_jsonc(text)` - *Remove // and /* */ comments and trailing commas outside JSON strings.*
+- `def _load_config_text(target)` - *Load JSON/JSONC object config plus rewrite metadata.*
 - `def _read_json_config(target)` - *Load JSON or JSONC object config; returns (cfg, status, error_message).*
+- `def _invalidate_status_cache(target)`
 - `def _provider_containers(cfg)`
 - `def _provider_options(prov_val)`
 - `def _find_alias_providers(cfg, alias)`
-- `def get_opencode_integration_status(alias, config_path)` - *Inspect whether OpenCode has a reusable local-model provider configured.*
-- `def _reload_opencode_client_detail()`
-- `def _reload_opencode_client()`
-- `def _reload_suffix(reloaded, detail)`
+- `def _compute_opencode_status(target, alias)`
+- `def get_opencode_integration_status(alias, config_path, *, host, port)` - *Inspect whether OpenCode has a reusable local-model provider configured.*
+- `def _reload_opencode_client_detail()` - *Run `opencode reload`; returns (reloaded, code, detail).*
+- `def _reload_suffix(reloaded, code, detail)`
+- `def _prune_alias(cfg, old_alias, new_alias)` - *Drop a renamed alias entry from every provider block.*
+- `def _rewrite_note(target, meta)`
 - `def _update_alias_entry(prov_val, entry, *, alias, base_url, ctx, model_name, set_base_url, schema_container)`
 - `def _backup_config(target)`
-- `def install_opencode_integration(*, host, port, ctx, alias, model_name, provider_key, config_path, reload_client)` - *Install or update a single reusable OpenCode/T3 local provider entry.*
+- `def install_opencode_integration(*, host, port, ctx, alias, model_name, provider_key, config_path, reload_client, previous_alias)` - *Install or update a single reusable OpenCode/T3 local provider entry.*
 - `def sync_opencode_config(model_name, ctx, alias, *, host, port, config_path, reload_client)` - *Update OpenCode's reusable local model entry (UTF-8, no BOM) if present.*
 
 ---
@@ -98,19 +101,23 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `165` lines
+**Size**: `300` lines
 
 **Classes:**
+- `class ConfigVersionError` - *Raised when saving would overwrite a config from a newer gguf-run version.*
 - `class AppConfig` - *Persisted user preferences for gguf-run.*
   - Method `.to_dict()`
   - Method `.from_dict(raw)`
 
 **Functions:**
+- `def _warn(message)`
 - `def default_config_dir()` - *Return the default user config directory for gguf-run.*
 - `def default_config_path()` - *Return the default config.json path.*
 - `def write_json_atomic(path, payload)` - *Atomically write JSON as UTF-8 (no BOM) with fsync and bounded replace retries.*
+- `def _quarantine_corrupt(target)` - *Keep a copy of an unparseable config so the next save cannot erase it.*
 - `def load_config(path)` - *Load config from disk, returning defaults if missing or unreadable.*
-- `def save_config(cfg, path)` - *Save config atomically and return the written path.*
+- `def _existing_format_version(target)`
+- `def save_config(cfg, path)` - *Save config atomically (with a `.bak` copy) and return the written path.*
 
 ---
 
@@ -179,7 +186,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2867` lines
+**Size**: `2852` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -192,7 +199,6 @@
 - `def format_ctx_short(tokens)`
 - `def parse_ctx_text(raw)`
 - `def merge_models_dirs(existing, new_dir)` - *Append a folder to the configured list, preserving order and deduplicating.*
-- `def normalize_bind_host(raw)` - *Validate a bind host from a Settings entry; returns the stored value.*
 - `def clamp_geometry(geometry, screen_w, screen_h)` - *Keep a restored window geometry on screen (clamp size, pull off-screen origins).*
 - `def resolve_download_dirs(existing, dest)` - *Add a download destination to the configured model folders if missing.*
 - `def resolve_ctx_text(raw, default_ctx)`
@@ -311,14 +317,12 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `561` lines
+**Size**: `599` lines
 
 **Functions:**
 - `def _on_off(flag)`
 - `def _save_with_notice(candidate, path, current, ok_notice)` - *Persist `candidate`; on OSError keep `current` and report the failure.*
 - `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
-- `def _is_valid_ipv6(host)`
-- `def _is_valid_hostname(host)`
 - `def prompt_main_menu_action(cfg, server_status, *, hw_lines, notice, opencode_status)` - *Clear screen, render the boxed ASCII Main Menu, and return the chosen action key.*
 - `def _print_settings(cfg, config_path, notice)`
 - `def run_settings_menu(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, hf_cache_path)` - *Display and handle the interactive settings menu in-place, saving every change atomically.*
@@ -352,6 +356,24 @@
 
 ---
 
+### [`gguf_run/validation.py`](gguf_run/validation.py)
+> *Shared validation and parsing helpers for hosts, ports, context and aliases.*
+
+**Size**: `160` lines
+
+**Functions:**
+- `def to_int_strict(text)` - *Parse a non-negative ASCII integer; superscripts and other Unicode digits fail.*
+- `def validate_host(raw)` - *Validate a bind host and return it without IPv6 brackets, or None if invalid.*
+- `def normalize_bind_host(raw, *, default)` - *Validate a stored/entered bind host; empty input falls back to `default`.*
+- `def format_url_host(host)` - *Bracket bare IPv6 addresses for use in URLs (http://[::1]:8080/v1).*
+- `def is_loopback_host(host)` - *True for localhost, 127.0.0.0/8 and ::1 (bracketed IPv6 accepted).*
+- `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K' within 512..4M.*
+- `def parse_port_value(raw)` - *Parse a TCP port in 1..65535 using strict ASCII digits.*
+- `def validate_alias(raw)` - *Validate a provider model alias: letters, digits, dot, underscore, hyphen.*
+- `def parse_host_port_input(raw, *, current_host, current_port)` - *Parse a settings-menu endpoint entry.*
+
+---
+
 ### [`inventory.py`](inventory.py)
 > *Project-owned UI inventory: one `kind|name|locator` line per control.*
 
@@ -362,7 +384,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `275` lines
+**Size**: `334` lines
 
 **Classes:**
 - `class TestCli`
@@ -380,13 +402,16 @@
   - Method `.test_parse_gpu_layers_rejects_negative()`
   - Method `.test_cli_flag_forces_interactive_mode_without_tty()`
   - Method `.test_cli_launch_catches_value_error_from_server()`
+  - Method `.test_cli_host_and_alias_validation_and_normalization()`
+  - Method `.test_cli_save_dir_skips_missing_models_dirs()`
+  - Method `.test_cli_context_parse_rejects_unicode_digits()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `321` lines
+**Size**: `520` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -402,6 +427,12 @@
   - Method `.test_opencode_sync_updates_duplicate_aliases_and_skips_noop_writes()`
   - Method `.test_opencode_reload_failure_is_reported_in_message()`
   - Method `.test_discovery_survives_unreadable_metadata()`
+  - Method `.test_install_into_existing_config_without_providers_block()`
+  - Method `.test_install_and_status_handle_blank_and_non_utf8_files()`
+  - Method `.test_jsonc_rewrite_is_disclosed_with_backup()`
+  - Method `.test_ipv6_hosts_are_bracketed_and_endpoint_mismatch_reported()`
+  - Method `.test_install_can_prune_previous_alias()`
+  - Method `.test_config_quarantine_bak_format_version_and_validation()`
 
 ---
 
@@ -553,7 +584,7 @@
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `242` lines
+**Size**: `349` lines
 
 **Classes:**
 - `class TestSettingsMenu`
@@ -561,7 +592,12 @@
   - Method `.test_settings_menu_updates_and_persists_all_options()`
   - Method `.test_first_run_setup_wizard_completes_and_saves()`
   - Method `.test_first_run_setup_eof_does_not_mark_complete()`
-  - Method `.test_settings_menu_rejects_bare_ipv6_and_empty_folder()`
+  - Method `.test_settings_menu_accepts_bare_ipv6_and_ignores_empty_folder()`
+  - Method `.test_settings_menu_rejects_invalid_alias_host_port_and_empty_notice()`
+  - Method `.test_settings_menu_eof_at_subprompt_keeps_running()`
+  - Method `.test_settings_menu_alias_change_syncs_opencode_and_prunes_old()`
+  - Method `.test_settings_display_surfaces_endpoint_mismatch_and_duplicates()`
+  - Method `.test_main_menu_surfaces_read_error_status()`
   - Method `.test_parse_context_upper_bound()`
   - Method `.test_main_menu_action_mapping()`
   - Method `.test_settings_menu_save_failure_keeps_previous_value()`

@@ -81,6 +81,7 @@ gguf-run/
 │   ├── fit.py                <- exact KV-cache + weights VRAM fit estimator
 │   ├── discovery.py          <- llama-server & GGUF auto-discovery
 │   ├── config.py             <- atomic JSON config persistence
+│   ├── validation.py         <- shared host/port/context/alias validation helpers
 │   ├── server.py             <- detached llama-server lifecycle & /health check
 │   ├── client_sync.py        <- OpenCode / T3 Code 1-click bridge & auto-sync
 │   ├── tui.py                <- ASCII art banner, ANSI styling & in-place screen redraw
