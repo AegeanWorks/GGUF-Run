@@ -378,10 +378,8 @@ class TestTuiHelpers(unittest.TestCase):
             self.skipTest(f"no usable display: {exc}")
         finally:
             if probe is not None:
-                try:
+                with contextlib.suppress(real_tk.TclError):
                     probe.destroy()
-                except Exception:
-                    pass
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cfg_path = Path(tmp.name) / "cfg.json"
@@ -400,10 +398,8 @@ class TestTuiHelpers(unittest.TestCase):
             code = gui.launch_gui(config_path=cfg_path)
         root = real_tk._default_root
         if root is not None:
-            try:
+            with contextlib.suppress(real_tk.TclError):
                 root.destroy()
-            except Exception:
-                pass
         self.assertEqual(code, 0)
         self.assertFalse(cfg_path.exists())
 
