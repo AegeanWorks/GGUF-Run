@@ -1,20 +1,17 @@
 {
   "active_task": {
-    "active_phase": 2,
+    "active_phase": 5,
+    "completed_at": 1797576365.47,
+    "completed_head": "10f68f3d6681cbb0f0804910467177b410437de7",
+    "completed_tree": "7cde25749c32eea995ff82c8fdf4acacbe775751",
     "continuations": [],
-    "impact_assessment": {
-      "benefits": "No silent data/config loss on quit, cancelable downloads, no duplicate search results, invalid host/ctx/extra args rejected before save, locked dock during operations, robust log polling, better contrast and window restore",
-      "mitigation": "changes confined to GUI/TUI/settings-menu code plus server reserved-flag helper; 69 unit tests pass (10 new); 6/6 AIKit gates pass",
-      "risks": "contract: quit confirms during launch/link/download and cancels active download; Settings Esc/WM-close confirms when dirty; invalid IPv6/extra args rejected; folder browse appends instead of replacing; dependency: none; concurrency: worker flags/cancel set from UI thread and observed by workers; state: in-memory cancel_download/log_last_stamp fields only",
-      "why": "Apply verified findings from the GGUF-Run GUI/TUI review subagent"
-    },
-    "last_phase": "phase 2",
-    "lease_until": 1797583549.38353,
+    "last_phase": "phase 4",
+    "lease_until": 1797583563.70745,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T22",
-    "updated_at": 1797576349.38353,
+    "updated_at": 1797576363.70745,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -23,47 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T15' completed successfully.",
-      "head": "c41ffb0d510b9b5f9d866d217b9e7dfa3e08c9e8",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T15",
-      "timestamp": 1797411915.61469,
-      "timestamp_str": "2026-12-16 12:05:15"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply GUI threading audit fixes: extracted UiQueue with tested ordered drain and error containment, reschedule in finally, rescan_pending preserved/re-armed, models worker fallback, table-refresh selection guard, nonblocking file manager, minimized log skip",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Prevents silent async UI freeze if any callback raises, adds test coverage for queue dispatch semantics, fixes lost refresh and misleading scanning state",
-        "mitigation": "49 tests pass, 6/6 gates pass",
-        "risks": "contract: none; dependency: none; concurrency: queue drain exception containment; state: rescan_pending re-arm",
-        "why": "Work on findings from free-model GUI threading and tests audit subagent"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "41462fe41b6c4e97b886ef9e1a26e53acd2c38628346ee13268b9e639208d448",
-      "status": "in_progress",
-      "task_id": "T16",
-      "timestamp": 1797412579.36869,
-      "timestamp_str": "2026-12-16 12:16:19",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -417,6 +373,41 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (69 tests); GUI/TUI review fixes verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T22",
+      "timestamp": 1797576363.70745,
+      "timestamp_str": "2026-12-18 09:46:03",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T22' completed successfully.",
+      "head": "10f68f3d6681cbb0f0804910467177b410437de7",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T22",
+      "timestamp": 1797576365.47,
+      "timestamp_str": "2026-12-18 09:46:05"
     }
   ],
   "version": 1
