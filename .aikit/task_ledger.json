@@ -22,47 +22,6 @@
   "checkpoints": [
     {
       "agent": "kilo:t3",
-      "description": "Round-2 coverage hardening: add tests/test_validation.py and ~61 regression tests across CLI flows/launch/picker/menu, server stop/start/status/health/PID fallbacks, HF download redirects/search/resume/errors/progress, discovery/hardware/fit exact values, client_sync JSONC/status/reload/install, config quarantine/version/atomic cleanup, GGUF v2/limits/classification, hf_lookup HTTP/search/cache, settings wizard/settings-menu/EOF flows, GUI launch no-display/construction smoke; fix hermeticity (temp configs/patched opencode/port); restore GUI empty-alias fallback",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Public behavior of CLI, server lifecycle, downloads, config/sync, GGUF parsing and settings is covered; tests no longer depend on real home config or fixed ports; 173 tests run in ~1.2s; GUI construction is smoke-tested without a display when tkinter is unavailable",
-        "mitigation": "changes are tests-only plus a one-line GUI alias fallback; 173/173 tests pass; AIKit gates verified after staging the new test file",
-        "risks": "contract: no production behavior change except GUI Settings empty alias falls back to local-model again; dependency: none added (stdlib unittest only); concurrency: tests patch server/GUI threads and worker flags without touching real sockets or processes; state: all tests use TemporaryDirectory and explicit config/cache/state paths, no real ~/.config/opencode or gguf-run files",
-        "why": "Apply verified findings from the GGUF-Run round-2 tests/coverage and regression review subagents"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "status": "in_progress",
-      "task_id": "T25",
-      "timestamp": 1797584963.62391,
-      "timestamp_str": "2026-12-18 12:09:23",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (173 tests); round-2 coverage hardening verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T25",
-      "timestamp": 1797585141.74814,
-      "timestamp_str": "2026-12-18 12:12:21",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
       "delivery": {
         "forced": false,
         "roots": [
@@ -384,6 +343,30 @@
       "task_id": "reforge:run-1",
       "timestamp": 1797623088.67143,
       "timestamp_str": "2026-12-18 22:44:48"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 3: run-1 stage 3: window 27, 21 commit(s), 25 file(s) reviewed (unreviewed), 0 finding(s), 0 repaired, empty — nothing to commit",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623323.63814,
+      "timestamp_str": "2026-12-18 22:48:43"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 3: stage 3 host review reviewed; run active; coverage 335/335",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 3",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623678.00891,
+      "timestamp_str": "2026-12-18 22:54:38"
     }
   ],
   "version": 1
