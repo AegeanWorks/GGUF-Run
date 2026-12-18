@@ -22,41 +22,6 @@
   "checkpoints": [
     {
       "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[1/1] 6/6 AIKit gates passed (195 tests); CLI e2e and security review fixes verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T26",
-      "timestamp": 1797587768.87692,
-      "timestamp_str": "2026-12-18 12:56:08",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T26' completed successfully.",
-      "head": "e3f87df6b8c5eaa19465f6f4a2186b4c903925e7",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T26",
-      "timestamp": 1797587772.27915,
-      "timestamp_str": "2026-12-18 12:56:12"
-    },
-    {
-      "agent": "kilo:t3",
       "description": "Apply feature-gap review items: KV cache type setting (f16/q8_0/q4_0) with block-accurate fit math, config field/validation, --kv-cache-type CLI flag, settings menu option 10, GUI Settings row, llama-server --cache-type-k/-v flags + reserved flags + state/status fields; best-effort /v1/models probe after readiness (ServerHandle.models + CLI alias mismatch warning); macOS system_profiler VRAM probe + named Apple unified ratio; config migration hook (_MIGRATIONS/_migrate_config); README updates; 9 new tests",
       "files_affected": [],
       "impact_assessment": {
@@ -351,6 +316,30 @@
       "task_id": "reforge:run-1",
       "timestamp": 1797623944.96651,
       "timestamp_str": "2026-12-18 22:59:04"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 5: run-1 stage 5: window 51, 12 commit(s), 19 file(s) reviewed (unreviewed), 0 finding(s), 0 repaired, empty — nothing to commit",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 5",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623953.17848,
+      "timestamp_str": "2026-12-18 22:59:13"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 5: stage 5 host review reviewed; run active; coverage 88/88",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 5",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797624077.12055,
+      "timestamp_str": "2026-12-18 23:01:17"
     }
   ],
   "version": 1
