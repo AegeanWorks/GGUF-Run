@@ -1,20 +1,17 @@
 {
   "active_task": {
-    "active_phase": 2,
+    "active_phase": 5,
+    "completed_at": 1797585144.44327,
+    "completed_head": "5303151128871570f4335b763f878adc8ae36bb5",
+    "completed_tree": "944f9c3201489a07cbf4ba2115c759dc050624a1",
     "continuations": [],
-    "impact_assessment": {
-      "benefits": "Public behavior of CLI, server lifecycle, downloads, config/sync, GGUF parsing and settings is covered; tests no longer depend on real home config or fixed ports; 173 tests run in ~1.2s; GUI construction is smoke-tested without a display when tkinter is unavailable",
-      "mitigation": "changes are tests-only plus a one-line GUI alias fallback; 173/173 tests pass; AIKit gates verified after staging the new test file",
-      "risks": "contract: no production behavior change except GUI Settings empty alias falls back to local-model again; dependency: none added (stdlib unittest only); concurrency: tests patch server/GUI threads and worker flags without touching real sockets or processes; state: all tests use TemporaryDirectory and explicit config/cache/state paths, no real ~/.config/opencode or gguf-run files",
-      "why": "Apply verified findings from the GGUF-Run round-2 tests/coverage and regression review subagents"
-    },
-    "last_phase": "phase 2",
-    "lease_until": 1797592163.62391,
+    "last_phase": "phase 4",
+    "lease_until": 1797592341.74814,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T25",
-    "updated_at": 1797584963.62391,
+    "updated_at": 1797585141.74814,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -23,47 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T18' completed successfully.",
-      "head": "216e42611adb8d4ca68c5b27b4024df1c809316e",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T18",
-      "timestamp": 1797417645.17646,
-      "timestamp_str": "2026-12-16 13:40:45"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply final audit polish: warn on missing models dirs, reject --gui with conflicting commands, flag untracked responder in status, GUI non-loopback bind confirmation, add CLI fallback/EOF tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Clearer CLI diagnostics, avoids silent GUI flag overrides, surfaces untracked services on port, confirms non-loopback exposure in GUI",
-        "mitigation": "53 tests pass, 6/6 gates pass",
-        "risks": "contract: status dict gains untracked bool; dependency: none; concurrency: none; state: none",
-        "why": "Continue closing remaining P2 audit findings and test gaps"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "7f7255108262fb56a0a1475577110a984ba8b794efec315261fc62878c5be178",
-      "status": "in_progress",
-      "task_id": "T19",
-      "timestamp": 1797419572.39449,
-      "timestamp_str": "2026-12-16 14:12:52",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -415,6 +371,41 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (173 tests); round-2 coverage hardening verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T25",
+      "timestamp": 1797585141.74814,
+      "timestamp_str": "2026-12-18 12:12:21",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T25' completed successfully.",
+      "head": "5303151128871570f4335b763f878adc8ae36bb5",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T25",
+      "timestamp": 1797585144.44327,
+      "timestamp_str": "2026-12-18 12:12:24"
     }
   ],
   "version": 1
