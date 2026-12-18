@@ -1,20 +1,17 @@
 {
   "active_task": {
-    "active_phase": 2,
+    "active_phase": 5,
+    "completed_at": 1797589065.43533,
+    "completed_head": "9eb0936d8df0d231b17ae749ee422414ad0cdc26",
+    "completed_tree": "65dfcef84dfce85ca6172ec3448e22393aabf3a7",
     "continuations": [],
-    "impact_assessment": {
-      "benefits": "Users can halve/quarter KV cache memory via q8_0/q4_0 KV with accurate fit verdicts and matching llama-server flags; launch verifies the served model id; Intel/discrete Macs get VRAM detection; future config format bumps have a tested migration hook",
-      "mitigation": "all changes in gguf-run modules/tests/README; 204 unit tests pass; 6/6 AIKit gates pass; f16 default preserves existing behavior",
-      "risks": "contract: config.json gains kv_cache_type (default f16, validated on load); new --kv-cache-type flag (rejected with --gui); llama-server gains --cache-type-k/-v when non-f16; those flags are now reserved from --server-arg; /v1/models probe is best-effort and silent on failure; environment: unchanged; dependency: stdlib only; concurrency: /v1/models probe adds one short localhost request after health READY only; state: server.json stores kv_cache_type, ServerHandle gains kv_cache_type/models defaults",
-      "why": "Apply the real gaps from the GGUF-Run round-2 feature/implementation-gaps review (KV cache quantization, /v1/models verification, macOS VRAM, config migration path)"
-    },
-    "last_phase": "phase 2",
-    "lease_until": 1797596241.60251,
+    "last_phase": "phase 4",
+    "lease_until": 1797596258.85382,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T27",
-    "updated_at": 1797589041.60251,
+    "updated_at": 1797589058.85382,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -23,47 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T20' completed successfully.",
-      "head": "19cb292b294cbef31c21fbde86695c8fb38af46b",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T20",
-      "timestamp": 1797430061.29094,
-      "timestamp_str": "2026-12-16 17:07:41"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Add Hugging Face GGUF search and download: new hf_download module with HTTPS-only Hugging Face/CDN redirects, repo id/URL parsing, repo file listing, resumable .part download with fsync/atomic replace, CLI --download/--hf-file/--dest/--hf-search, GUI Download HF dialog with progress and models-folder persistence, README and tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Users can search, pick, and download single or sharded GGUF files directly into their models folder from CLI or GUI",
-        "mitigation": "HTTPS allowlist and filename validation; atomic .part replace; 59 tests pass, 6/6 gates pass",
-        "risks": "contract: new CLI flags and GUI button; dependency: stdlib only; concurrency: downloads in background thread, GUI dialog guarded; state: destination added to AppConfig.models_dirs",
-        "why": "User requested downloading models to a path via Hugging Face"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "eaddbaa2e4b2133bf732b31ab61a1ea759b8f756715aef666345d2ff4163971c",
-      "status": "in_progress",
-      "task_id": "T21",
-      "timestamp": 1797432153.2699,
-      "timestamp_str": "2026-12-16 17:42:33",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -413,6 +369,41 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[1/1] 6/6 AIKit gates passed (204 tests); KV cache type, models probe and macOS VRAM verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T27",
+      "timestamp": 1797589058.85382,
+      "timestamp_str": "2026-12-18 13:17:38",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T27' completed successfully.",
+      "head": "9eb0936d8df0d231b17ae749ee422414ad0cdc26",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T27",
+      "timestamp": 1797589065.43533,
+      "timestamp_str": "2026-12-18 13:17:45"
     }
   ],
   "version": 1
