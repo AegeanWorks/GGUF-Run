@@ -151,6 +151,130 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
             with self.assertRaises(FetchError):
                 fetch_hf_model_info(meta)
 
+    def test_http_get_json_success_oversized_bad_json_and_non_hf_url(self) -> None:
+        from unittest.mock import MagicMock
+
+        from gguf_run.hf_lookup import FetchError, _http_get_json
+
+        class _Resp:
+            def __init__(self, status: int, payload: bytes) -> None:
+                self.status = status
+                self._payload = payload
+
+            def read(self, _size: int = -1) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return None
+
+        opener = MagicMock()
+        opener.open.return_value = _Resp(200, b'{"id": "org/x"}')
+        with patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener):
+            self.assertEqual(_http_get_json("https://huggingface.co/api/models/org/x"), {"id": "org/x"})
+
+        opener = MagicMock()
+        opener.open.return_value = _Resp(200, b"x" * 40)
+        with (
+            patch("gguf_run.hf_lookup.MAX_HTTP_RESPONSE_BYTES", 10),
+            patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener),
+        ):
+            with self.assertRaisesRegex(FetchError, "too large"):
+                _http_get_json("https://huggingface.co/api/models/org/x")
+
+        opener = MagicMock()
+        opener.open.return_value = _Resp(200, b"{not json")
+        with patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener):
+            with self.assertRaisesRegex(FetchError, "Invalid JSON"):
+                _http_get_json("https://huggingface.co/api/models/org/x")
+
+        for bad_url in ("https://evil.example/x", "http://huggingface.co/api/models/x"):
+            with self.assertRaises(ValueError):
+                _http_get_json(bad_url)
+
+    def test_fetch_search_fallback_skips_irrelevant_hits(self) -> None:
+        from gguf_run.hf_lookup import fetch_hf_model_info
+
+        meta = GgufMetadata(
+            path=self.tmp_dir / "Some-Qwen-Model-Q4_K_M.gguf",
+            file_size_bytes=1024,
+            display_name="Some Qwen Model",
+            hf_repo=None,
+        )
+        results = [
+            {"id": "org/unrelated-xyz", "pipeline_tag": "text-generation"},
+            {"id": "org/Qwen-Model-GGUF", "pipeline_tag": "text-generation", "tags": ["gguf"]},
+        ]
+        with patch("gguf_run.hf_lookup._http_get_json", return_value=results) as mock_get:
+            info = fetch_hf_model_info(meta)
+        self.assertIsNotNone(info)
+        assert info is not None
+        self.assertEqual(info.repo_id, "org/Qwen-Model-GGUF")
+        self.assertIn("search=", mock_get.call_args.args[0])
+
+        with patch("gguf_run.hf_lookup._http_get_json", return_value=[{"id": "org/unrelated-xyz"}]):
+            self.assertIsNone(fetch_hf_model_info(meta))
+        with patch("gguf_run.hf_lookup._http_get_json", return_value={"not": "a-list"}):
+            self.assertIsNone(fetch_hf_model_info(meta))
+
+    def test_enrich_caps_lookups_retries_generic_errors_and_applies_cache_when_disabled(self) -> None:
+        cache_file = self.tmp_dir / "cap_cache.json"
+        metas = [
+            GgufMetadata(
+                path=self.tmp_dir / f"model-{i}.gguf",
+                file_size_bytes=1,
+                display_name=f"Model {i}",
+                hf_repo=f"org/model-{i}",
+            )
+            for i in range(3)
+        ]
+        fake_info = HfModelInfo(repo_id="org/model-0", pipeline_tag="text-generation", model_type="chat")
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", return_value=fake_info) as mock_fetch:
+            enrich_models_with_hf(metas, enabled=True, cache_path=cache_file, max_lookups=2)
+            self.assertEqual(mock_fetch.call_count, 2)
+
+        generic_cache = self.tmp_dir / "generic_cache.json"
+        meta = GgufMetadata(
+            path=self.tmp_dir / "x.gguf", file_size_bytes=1, display_name="X Model", hf_repo="org/x"
+        )
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", side_effect=RuntimeError("boom")) as mock_fetch:
+            enrich_models_with_hf([meta], enabled=True, cache_path=generic_cache)
+            enrich_models_with_hf([meta], enabled=True, cache_path=generic_cache)
+            self.assertEqual(mock_fetch.call_count, 2)
+            self.assertFalse(generic_cache.exists())
+
+        cached = self.tmp_dir / "cached_only.json"
+        cached.write_text(
+            json.dumps({
+                "repo:org/cached": {
+                    "repo_id": "org/cached",
+                    "pipeline_tag": "feature-extraction",
+                    "model_type": "embed",
+                    "tags": ["gguf"],
+                }
+            }),
+            encoding="utf-8",
+        )
+        monkey = GgufMetadata(
+            path=self.tmp_dir / "cached.gguf", file_size_bytes=1, display_name="Cached", hf_repo="org/cached"
+        )
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info") as mock_fetch:
+            result = enrich_models_with_hf([monkey], enabled=False, cache_path=cached)
+        mock_fetch.assert_not_called()
+        self.assertEqual(result[0].model_type, "embed")
+        self.assertEqual(result[0].hf_repo, "org/cached")
+
+    def test_corrupt_cache_file_is_ignored(self) -> None:
+        cache_file = self.tmp_dir / "corrupt_cache.json"
+        cache_file.write_text("{broken", encoding="utf-8")
+        meta = GgufMetadata(path=self.tmp_dir / "x.gguf", file_size_bytes=1, display_name="Xmodel", hf_repo="org/x")
+        fake_info = HfModelInfo(repo_id="org/x", pipeline_tag="text-generation", model_type="chat")
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", return_value=fake_info):
+            result = enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+        self.assertEqual(result[0].hf_repo, "org/x")
+
 
 if __name__ == "__main__":
     unittest.main()

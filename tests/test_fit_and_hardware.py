@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from gguf_run.fit import estimate_fit, estimate_kv_cache_gb
+from gguf_run import hardware
+from gguf_run.fit import _max_context_for_budget, estimate_fit, estimate_kv_cache_gb
 from gguf_run.gguf_meta import GgufMetadata
-from gguf_run.hardware import HardwareInfo, parse_llama_list_devices
+from gguf_run.hardware import (
+    HardwareInfo,
+    _detect_vram_nvidia_smi,
+    _detect_vram_rocm_smi,
+    detect_hardware,
+    parse_llama_list_devices,
+)
 
 
 class TestFitAndHardware(unittest.TestCase):
@@ -104,6 +113,168 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(name, "AMD Radeon RX 7800 XT")
         self.assertAlmostEqual(total_gb, 15.98, places=2)
         self.assertAlmostEqual(free_gb, 13.87, places=2)
+
+    def test_parse_llama_list_devices_fallback_units(self) -> None:
+        self.assertIsNone(parse_llama_list_devices(""))
+        self.assertIsNone(parse_llama_list_devices("no devices here"))
+        gib = "Vulkan0: Test GPU 8 GiB, 6 GiB free\n"
+        parsed = parse_llama_list_devices(gib)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed[0], "Test GPU")
+        self.assertAlmostEqual(parsed[1], 8.0, places=2)
+        self.assertAlmostEqual(parsed[2], 6.0, places=2)
+        gb = "Vulkan0: Big Card total 16 GB, free 12 GB\n"
+        parsed_gb = parse_llama_list_devices(gb)
+        self.assertIsNotNone(parsed_gb)
+        assert parsed_gb is not None
+        self.assertAlmostEqual(parsed_gb[1], 16.0, places=2)
+        self.assertAlmostEqual(parsed_gb[2], 12.0, places=2)
+        mixed = "dev: Small GPU 8 GiB, 4 GiB free\ndev: Large GPU 16 GiB, 10 GiB free\n"
+        best = parse_llama_list_devices(mixed)
+        assert best is not None
+        self.assertEqual(best[0], "Large GPU")
+
+    def test_detect_vram_nvidia_and_rocm_parsers(self) -> None:
+        csv = "NVIDIA A, 8192, 7000\nGarbage, x, y\nNVIDIA B, 16384, 12000\n\n"
+        with patch("gguf_run.hardware._run_capture", return_value=csv):
+            nv = _detect_vram_nvidia_smi()
+        self.assertIsNotNone(nv)
+        assert nv is not None
+        self.assertEqual(nv[0], "NVIDIA B")
+        self.assertAlmostEqual(nv[1], 16.0, places=2)
+        self.assertAlmostEqual(nv[2], 11.72, places=2)
+
+        with patch("gguf_run.hardware._run_capture", return_value=None):
+            self.assertIsNone(_detect_vram_nvidia_smi())
+        with patch("gguf_run.hardware._run_capture", return_value="not,a,row\n"):
+            self.assertIsNone(_detect_vram_nvidia_smi())
+
+        rocm_csv = "card0,1073741824,1073741824\ncard1,2147483648,1073741824\n"
+        with patch("gguf_run.hardware._run_capture", return_value=rocm_csv):
+            rocm = _detect_vram_rocm_smi()
+        self.assertIsNotNone(rocm)
+        assert rocm is not None
+        self.assertEqual(rocm[0], "AMD ROCm GPU")
+        self.assertAlmostEqual(rocm[1], 2.0, places=2)
+        self.assertAlmostEqual(rocm[2], 1.0, places=2)
+        with patch("gguf_run.hardware._run_capture", return_value=None):
+            self.assertIsNone(_detect_vram_rocm_smi())
+
+    def test_detect_hardware_fallback_chain(self) -> None:
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="Linux"),
+            patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
+            patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=("NV", 8.0, 6.0)),
+            patch("gguf_run.hardware._detect_vram_rocm_smi") as rocm,
+        ):
+            hw = detect_hardware(None)
+        self.assertEqual(hw.total_ram_gb, 32.0)
+        self.assertEqual(hw.free_ram_gb, 24.0)
+        self.assertEqual(hw.vram_source, "nvidia-smi")
+        self.assertEqual(hw.gpu_name, "NV")
+        rocm.assert_not_called()
+
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="Linux"),
+            patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
+            patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=None),
+            patch("gguf_run.hardware._detect_vram_rocm_smi", return_value=("AMD", 4.0, 3.0)),
+        ):
+            hw_rocm = detect_hardware(None)
+        self.assertEqual(hw_rocm.vram_source, "rocm-smi")
+        self.assertEqual(hw_rocm.gpu_name, "AMD")
+
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="Linux"),
+            patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
+            patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=None),
+            patch("gguf_run.hardware._detect_vram_rocm_smi", return_value=None),
+        ):
+            hw_none = detect_hardware(None)
+        self.assertEqual(hw_none.vram_source, "none")
+        self.assertEqual(hw_none.total_vram_gb, 0.0)
+        self.assertIsNone(hw_none.gpu_name)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            llama = Path(tmp) / "llama-server"
+            llama.write_bytes(b"exe")
+            device_out = "Vulkan0: From Llama (8192 MiB, 4096 MiB free)\n"
+            with (
+                patch("gguf_run.hardware.platform.system", return_value="Linux"),
+                patch("gguf_run.hardware._detect_ram_linux", return_value=(16.0, 12.0)),
+                patch("gguf_run.hardware._run_capture", return_value=device_out) as capture,
+                patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=("NV", 8.0, 6.0)),
+            ):
+                hw_llama = detect_hardware(llama)
+        self.assertEqual(hw_llama.vram_source, "llama-server")
+        self.assertEqual(hw_llama.gpu_name, "From Llama")
+        self.assertIn("--list-devices", capture.call_args[0][0])
+
+    def test_detect_hardware_apple_unified_memory(self) -> None:
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="Darwin"),
+            patch("gguf_run.hardware.platform.machine", return_value="arm64"),
+            patch("gguf_run.hardware._detect_ram_macos", return_value=(32.0, 12.0)),
+            patch("gguf_run.hardware._detect_vram_nvidia_smi") as nv,
+        ):
+            hw = detect_hardware(None)
+        self.assertTrue(hw.unified_memory)
+        self.assertEqual(hw.vram_source, "apple-unified")
+        self.assertEqual(hw.gpu_name, "Apple Silicon (Unified)")
+        self.assertAlmostEqual(hw.total_vram_gb, 24.0, places=2)
+        self.assertAlmostEqual(hw.free_vram_gb, 12.0, places=2)
+        nv.assert_not_called()
+
+    def test_detect_ram_macos_vm_stat_math(self) -> None:
+        outputs = {
+            ("sysctl", "-n", "hw.memsize"): "34359738368\n",  # 32 GiB
+        }
+
+        def fake_capture(argv, timeout=5.0):
+            if argv[0] == "sysctl":
+                return outputs[("sysctl", "-n", "hw.memsize")]
+            return "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.\nPages inactive: 200.\n"
+
+        with patch("gguf_run.hardware._run_capture", side_effect=fake_capture):
+            total, free = hardware._detect_ram_macos()
+        self.assertAlmostEqual(total, 32.0, places=2)
+        expected_free = round((300 * 16384) / (1024 ** 3), 2)
+        self.assertAlmostEqual(free, expected_free, places=2)
+
+    def test_fit_exact_values_and_clamps(self) -> None:
+        meta = self._sample_meta(size_gb=6.0)
+        hw_big = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=12.0, free_vram_gb=10.5)
+        fit_ok = estimate_fit(meta, hw_big, context_length=16384)
+        self.assertEqual(fit_ok.max_fit_context, 32768)
+
+        hw_partial = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=4.0, free_vram_gb=3.5)
+        fit_partial = estimate_fit(meta, hw_partial, context_length=16384)
+        self.assertEqual(fit_partial.recommended_gpu_layers, 9)
+        self.assertEqual(fit_partial.status_label, "partial GPU (9L)")
+
+        hw_unified = HardwareInfo(
+            total_ram_gb=32.0,
+            free_ram_gb=24.0,
+            total_vram_gb=2.0,
+            free_vram_gb=2.0,
+            unified_memory=True,
+        )
+        fit_unified = estimate_fit(meta, hw_unified, context_length=16384)
+        self.assertEqual(fit_unified.status, "cpu_only")
+        self.assertEqual(fit_unified.max_fit_context, 32768)
+
+        # Context below 512 clamps to the 512-token floor.
+        self.assertAlmostEqual(
+            estimate_kv_cache_gb(meta, 128)[0],
+            estimate_kv_cache_gb(meta, 512)[0],
+            places=6,
+        )
+        # Budget too small for weights + overhead yields no context.
+        self.assertIsNone(_max_context_for_budget(meta, 6.2))
+        # Small budget snaps to a 512-multiple; raw tokens around ~1500 -> 1024.
+        # available = 6.0 + 0.5 + kv(1024=0.0547) ~= 0.055 -> raw ~1024.
+        self.assertEqual(_max_context_for_budget(meta, 6.56), 1024)
 
 
 if __name__ == "__main__":

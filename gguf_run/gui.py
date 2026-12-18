@@ -2562,7 +2562,8 @@ def launch_gui(
                     parent=win,
                 )
                 return None
-            alias_value = validate_alias(alias_var.get())
+            alias_text = alias_var.get().strip() or "local-model"
+            alias_value = validate_alias(alias_text)
             if alias_value is None:
                 messagebox.showerror(
                     "Invalid Alias",

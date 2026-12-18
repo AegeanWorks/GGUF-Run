@@ -20,7 +20,7 @@ class _FakeResponse:
     def __init__(self, payload: bytes = b"", *, status: int = 200, headers: dict[str, str] | None = None) -> None:
         self._payload = payload
         self.status = status
-        self.headers = headers or {"Content-Length": str(len(payload))}
+        self.headers = {"Content-Length": str(len(payload))} if headers is None else headers
 
     def read(self, size: int = -1) -> bytes:
         if size is None or size < 0:
@@ -93,7 +93,7 @@ class TestHfDownload(unittest.TestCase):
             patch("gguf_run.cli.search_hf_gguf_models", return_value=["org/a", "org/b"]),
             contextlib.redirect_stdout(stdout),
         ):
-            code = main(["--hf-search", "qwen"])
+            code = main(["--config", str(self.tmp_dir / "config.json"), "--hf-search", "qwen"])
         self.assertEqual(code, 0)
         self.assertEqual(stdout.getvalue().splitlines(), ["org/a", "org/b"])
 
@@ -411,6 +411,166 @@ class TestHfDownload(unittest.TestCase):
         chosen = _choose_hf_files(files, ["q8/model.gguf"], interactive=False)
         assert chosen is not None
         self.assertEqual(chosen[0].name, "q8/model.gguf")
+
+    def test_redirect_handler_allows_hf_cdn_and_blocks_others(self) -> None:
+        import urllib.request
+
+        handler = hf_download._HfHttpsRedirectHandler()
+        req = urllib.request.Request("https://huggingface.co/org/repo/resolve/main/m.gguf")
+        allowed = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://cdn-lfs.huggingface.co/repos/x"
+        )
+        self.assertIsNotNone(allowed)
+        self.assertEqual(allowed.full_url, "https://cdn-lfs.huggingface.co/repos/x")
+        for blocked in (
+            "https://evil.example/file",
+            "http://huggingface.co/file",
+            "https://hf.co.evil.com/file",
+            "https://huggingface.co.evil.com/file",
+        ):
+            with self.assertRaises(urllib.error.URLError):
+                handler.redirect_request(req, None, 302, "Found", {}, blocked)
+
+    def test_search_hf_gguf_models_parsing_and_cap(self) -> None:
+        payload = json.dumps([
+            {"id": "org/a"},
+            {"id": "org/b"},
+            {"not_id": 1},
+            "garbage",
+        ]).encode("utf-8")
+        with patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(payload)) as mock_open:
+            repos = hf_download.search_hf_gguf_models("qwen gguf", limit=2)
+        self.assertEqual(repos, ["org/a", "org/b"])
+        url = mock_open.call_args.args[0]
+        self.assertIn("search=qwen+gguf", url)
+        self.assertIn("filter=gguf", url)
+        self.assertIn("limit=2", url)
+
+        with patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(b"{\"id\": \"x\"}")) as mock_open:
+            self.assertEqual(hf_download.search_hf_gguf_models("qwen"), [])
+
+        with (
+            patch("gguf_run.hf_download.MAX_METADATA_BYTES", 8),
+            patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(b"x" * 20)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "too large"):
+                hf_download.search_hf_gguf_models("qwen")
+
+    def test_complete_part_finalizes_without_network(self) -> None:
+        import hashlib
+
+        full = b"GGUF-complete-file"
+        sha = hashlib.sha256(full).hexdigest()
+        part = self.tmp_dir / ".m.gguf.part"
+        part.write_bytes(full)
+        (self.tmp_dir / ".m.gguf.part.json").write_text(
+            json.dumps({"repo": "org/repo", "file": "m.gguf", "size": len(full), "sha256": sha}),
+            encoding="utf-8",
+        )
+        with patch("gguf_run.hf_download._http_open") as mock_open:
+            path = hf_download.download_hf_gguf_file(
+                "org/repo", "m.gguf", self.tmp_dir, expected_size=len(full), expected_sha256=sha
+            )
+        mock_open.assert_not_called()
+        self.assertEqual(path.read_bytes(), full)
+        self.assertFalse(part.exists())
+        self.assertFalse((self.tmp_dir / ".m.gguf.part.json").exists())
+
+    def test_resume_range_mismatch_restarts_once_then_fails(self) -> None:
+        prefix = b"GGUF-part1"
+        full = b"GGUF-part1-rest"
+        part = self.tmp_dir / ".m.gguf.part"
+        part.write_bytes(prefix)
+        (self.tmp_dir / ".m.gguf.part.json").write_text(
+            json.dumps({"repo": "org/repo", "file": "m.gguf", "size": None, "sha256": None}),
+            encoding="utf-8",
+        )
+        responses = [
+            _FakeResponse(b"bad", status=206, headers={"Content-Range": "bytes 0-2/12"}),
+            _FakeResponse(full, status=200),
+        ]
+
+        @contextlib.contextmanager
+        def fake_open(url, timeout, headers=None):
+            yield responses.pop(0)
+
+        with patch("gguf_run.hf_download._http_open", side_effect=fake_open) as mock_open:
+            path = hf_download.download_hf_gguf_file("org/repo", "m.gguf", self.tmp_dir)
+        self.assertEqual(path.read_bytes(), full)
+        self.assertEqual(mock_open.call_count, 2)
+
+        part.write_bytes(prefix)
+        (self.tmp_dir / ".m.gguf.part.json").write_text(
+            json.dumps({"repo": "org/repo", "file": "m.gguf", "size": None, "sha256": None}),
+            encoding="utf-8",
+        )
+
+        @contextlib.contextmanager
+        def always_bad(url, timeout, headers=None):
+            # Mismatch the requested offset both with and without a Range header.
+            cr = "bytes 0-2/12" if headers and "Range" in headers else "bytes 5-7/12"
+            yield _FakeResponse(b"bad", status=206, headers={"Content-Range": cr})
+
+        with patch("gguf_run.hf_download._http_open", side_effect=always_bad):
+            with self.assertRaisesRegex(RuntimeError, "Download restart failed"):
+                hf_download.download_hf_gguf_file("org/repo", "m.gguf", self.tmp_dir)
+
+    def test_download_http_error_matrix_and_progress(self) -> None:
+        cases = [
+            (urllib.error.HTTPError("https://huggingface.co/x", 403, "Forbidden", {}, None), "Access denied"),
+            (urllib.error.HTTPError("https://huggingface.co/x", 404, "Not Found", {}, None), "404"),
+            (urllib.error.HTTPError("https://huggingface.co/x", 500, "Server Error", {}, None), "HTTP 500"),
+            (urllib.error.URLError("dns failure"), "Download request failed"),
+        ]
+        for index, (error, snippet) in enumerate(cases):
+            if isinstance(error, urllib.error.HTTPError):
+                self.addCleanup(error.close)
+            dest = self.tmp_dir / f"case{index}"
+            with patch("gguf_run.hf_download._http_open", side_effect=error):
+                with self.assertRaisesRegex(RuntimeError, snippet):
+                    hf_download.download_hf_gguf_file("org/repo", "m.gguf", dest)
+
+        progress: list[tuple[int, int | None]] = []
+        payload = b"GGUF-progress-payload"
+        with patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(payload, status=200)):
+            path = hf_download.download_hf_gguf_file(
+                "org/repo", "m.gguf", self.tmp_dir, progress=lambda dl, total: progress.append((dl, total))
+            )
+        self.assertEqual(path.read_bytes(), payload)
+        self.assertEqual(progress[-1], (len(payload), len(payload)))
+        self.assertEqual([p[0] for p in progress], sorted(p[0] for p in progress))
+
+        progress.clear()
+        with patch(
+            "gguf_run.hf_download._http_open",
+            return_value=_FakeResponse(payload, status=200, headers={}),
+        ):
+            hf_download.download_hf_gguf_file(
+                "org/repo", "m.gguf", self.tmp_dir / "nohdr",
+                progress=lambda dl, total: progress.append((dl, total)),
+            )
+        self.assertEqual(progress[-1], (len(payload), None))
+
+    def test_zero_byte_and_unexpected_status_are_rejected(self) -> None:
+        dest = self.tmp_dir / "zero"
+        with patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(b"", status=200)):
+            with self.assertRaisesRegex(RuntimeError, "0 bytes"):
+                hf_download.download_hf_gguf_file("org/repo", "m.gguf", dest)
+        self.assertFalse((dest / ".m.gguf.part").exists())
+
+        with patch("gguf_run.hf_download._http_open", return_value=_FakeResponse(b"x", status=204)):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 204"):
+                hf_download.download_hf_gguf_file("org/repo", "m.gguf", self.tmp_dir / "s204")
+
+    def test_parse_content_range_edges(self) -> None:
+        self.assertEqual(hf_download._parse_content_range("bytes 0-9/10"), (0, 9, 10))
+        self.assertEqual(hf_download._parse_content_range("bytes 5-9/*"), (5, 9, None))
+        self.assertIsNone(hf_download._parse_content_range(None))
+        self.assertIsNone(hf_download._parse_content_range(""))
+        self.assertIsNone(hf_download._parse_content_range("bytes 9-5/10"))
+        self.assertIsNone(hf_download._parse_content_range("bytes 0-10/10"))
+        self.assertIsNone(hf_download._parse_content_range("whatever"))
+        self.assertIsNone(hf_download._parse_content_range("bytes 0-9"))
 
 
 if __name__ == "__main__":

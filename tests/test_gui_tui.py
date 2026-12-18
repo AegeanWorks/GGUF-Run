@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import platform
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from gguf_run import gui, tui
+from gguf_run.config import AppConfig
 from gguf_run.cli import parse_context_value
 from gguf_run.fit import FitEstimate
 from gguf_run.gguf_meta import GgufMetadata
@@ -323,6 +325,87 @@ class TestTuiHelpers(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             tui.clear_screen()
+
+    def test_launch_gui_import_error_is_wrapped(self) -> None:
+        with patch.dict(sys.modules, {"tkinter": None}):
+            with self.assertRaisesRegex(RuntimeError, "tkinter GUI unavailable"):
+                gui.launch_gui(config_path=Path(tempfile.gettempdir()) / "never-used.json")
+
+    def test_launch_gui_no_display_is_wrapped(self) -> None:
+        import types
+
+        fake = types.ModuleType("tkinter")
+
+        class FakeTclError(Exception):
+            pass
+
+        class FakeTk:
+            def __init__(self) -> None:
+                raise FakeTclError("no display name and no $DISPLAY environment variable")
+
+        fake.TclError = FakeTclError  # type: ignore[attr-defined]
+        fake.Tk = FakeTk  # type: ignore[attr-defined]
+        fake.filedialog = types.ModuleType("tkinter.filedialog")  # type: ignore[attr-defined]
+        fake.messagebox = types.ModuleType("tkinter.messagebox")  # type: ignore[attr-defined]
+        fake.ttk = types.ModuleType("tkinter.ttk")  # type: ignore[attr-defined]
+        fake.font = types.ModuleType("tkinter.font")  # type: ignore[attr-defined]
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "tkinter": fake,
+                    "tkinter.filedialog": fake.filedialog,
+                    "tkinter.messagebox": fake.messagebox,
+                    "tkinter.ttk": fake.ttk,
+                    "tkinter.font": fake.font,
+                },
+            ),
+            patch("gguf_run.gui.load_config", return_value=AppConfig()),
+            patch("gguf_run.gui._enable_dpi_awareness"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no display"):
+                gui.launch_gui(config_path=Path(tempfile.gettempdir()) / "never-used.json")
+
+    def test_launch_gui_constructs_window_without_display_errors(self) -> None:
+        try:
+            import tkinter as real_tk
+        except Exception as exc:
+            self.skipTest(f"tkinter unavailable: {exc}")
+        probe = None
+        try:
+            probe = real_tk.Tk()
+        except Exception as exc:
+            self.skipTest(f"no usable display: {exc}")
+        finally:
+            if probe is not None:
+                try:
+                    probe.destroy()
+                except Exception:
+                    pass
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg_path = Path(tmp.name) / "cfg.json"
+        from gguf_run.hardware import HardwareInfo
+
+        with (
+            patch("tkinter.Tk.mainloop", lambda _self: None),
+            patch("gguf_run.gui.load_config", return_value=AppConfig(setup_complete=True)),
+            patch("gguf_run.gui.suggest_model_dirs", return_value=[]),
+            patch("gguf_run.gui.find_llama_server", return_value=None),
+            patch("gguf_run.gui.detect_hardware", return_value=HardwareInfo(16.0, 8.0, 0.0, 0.0)),
+            patch("gguf_run.gui.get_server_status", return_value={"running": False}),
+            patch("gguf_run.gui.get_opencode_integration_status", return_value={"installed": False}),
+            patch("gguf_run.gui.discover_gguf_models", return_value=[]),
+        ):
+            code = gui.launch_gui(config_path=cfg_path)
+        root = real_tk._default_root
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        self.assertEqual(code, 0)
+        self.assertFalse(cfg_path.exists())
 
 
 if __name__ == "__main__":

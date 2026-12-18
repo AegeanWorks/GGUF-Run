@@ -19,10 +19,11 @@ from gguf_run.cli import (
     parse_context_value,
     resolve_model_choice,
 )
-from gguf_run.config import AppConfig
+from gguf_run.config import AppConfig, load_config, save_config
 from gguf_run.fit import FitEstimate
 from gguf_run.gguf_meta import GgufMetadata, read_gguf_metadata
 from gguf_run.hardware import HardwareInfo
+from gguf_run.server import ServerHandle
 from tests.test_gguf_meta import _pack_gguf_str, build_synthetic_gguf
 
 
@@ -328,6 +329,271 @@ class TestCli(unittest.TestCase):
         self.assertIsNone(parse_context_value("\u00b2"))
         self.assertIsNone(parse_context_value("\u0661\u0666k"))
         self.assertEqual(parse_context_value("16k"), 16384)
+
+    def _launch_fixture(self):
+        model_file = self.tmp_dir / "tiny-Q4_K_M.gguf"
+        model_file.write_bytes(build_synthetic_gguf([("general.name", 8, _pack_gguf_str("Tiny"))]))
+        cfg_path = self.tmp_dir / "config.json"
+        save_config(
+            AppConfig(models_dirs=(str(self.tmp_dir),), setup_complete=True, sync_opencode=True),
+            path=cfg_path,
+        )
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        fake_fit = FitEstimate(1.0, 0.1, 0.5, 1.6, "fits_vram", "fits in VRAM", 99, 16384, False)
+        return model_file, cfg_path, fake_hw, fake_fit
+
+    def _run_launch(self, *, ready: bool, extra: list[str]) -> tuple[int, str, str, dict]:
+        model_file, cfg_path, fake_hw, fake_fit = self._launch_fixture()
+        events: list[str] = []
+        handle = ServerHandle(
+            pid=1234,
+            model_path=str(model_file),
+            model_name="Tiny",
+            host="0.0.0.0",
+            port=8090,
+            ctx=4096,
+            gpu_layers=99,
+            alias="mymodel",
+            log_path=str(self.tmp_dir / "server.log"),
+            ready=ready,
+        )
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        start_kwargs: dict = {}
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            patch("gguf_run.cli.estimate_fit", return_value=fake_fit),
+            patch("gguf_run.cli.resolve_model_choice", return_value=read_gguf_metadata(model_file)),
+            patch("gguf_run.cli.stop_server", side_effect=lambda **_kw: events.append("stop")),
+            patch("gguf_run.cli.start_server", side_effect=lambda *a, **kw: (events.append("start"), start_kwargs.update(kw), handle)[2]),
+            patch("gguf_run.cli.sync_opencode_config", return_value=(True, "synced")) as mock_sync,
+            patch("gguf_run.cli.webbrowser.open_new_tab") as mock_open,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--models-dir", str(self.tmp_dir),
+                "--model", "tiny",
+                "--host", "0.0.0.0",
+                "--port", "8090",
+                "--alias", "mymodel",
+                "--ctx", "4096",
+                "--gpu-layers", "99",
+                "--flash-attn",
+                "--server-arg=--parallel",
+                "--server-arg", "2",
+                "--open-ui",
+                "--no-hf",
+                *extra,
+            ])
+        return code, stdout.getvalue(), stderr.getvalue(), {
+            "events": events,
+            "start_kwargs": start_kwargs,
+            "sync": mock_sync,
+            "open": mock_open,
+            "cfg_path": cfg_path,
+            "model_file": model_file,
+        }
+
+    def test_cli_launch_success_persists_syncs_and_warns_nonloopback(self) -> None:
+        code, out, err, info = self._run_launch(ready=True, extra=[])
+        self.assertEqual(code, 0)
+        self.assertIn("Ready!", out)
+        self.assertIn("non-loopback host '0.0.0.0'", err)
+        self.assertEqual(info["events"], ["stop", "start"])
+        kwargs = info["start_kwargs"]
+        self.assertEqual(kwargs["ctx"], 4096)
+        self.assertEqual(kwargs["gpu_layers"], 99)
+        self.assertEqual(kwargs["host"], "0.0.0.0")
+        self.assertEqual(kwargs["port"], 8090)
+        self.assertEqual(kwargs["alias"], "mymodel")
+        self.assertTrue(kwargs["flash_attn"])
+        self.assertEqual(kwargs["extra_args"], ("--parallel", "2"))
+        self.assertEqual(kwargs["wait_ready_seconds"], 45.0)
+        info["sync"].assert_called_once_with("Tiny", ctx=4096, alias="mymodel", host="0.0.0.0", port=8090)
+        info["open"].assert_called_once_with("http://0.0.0.0:8090")
+        saved = load_config(path=info["cfg_path"])
+        self.assertEqual(saved.alias, "mymodel")
+        self.assertEqual(saved.default_host, "0.0.0.0")
+        self.assertEqual(saved.default_port, 8090)
+        self.assertEqual(saved.default_ctx, 4096)
+        self.assertEqual(Path(saved.last_model).resolve(), info["model_file"].resolve())
+
+    def test_cli_launch_not_ready_no_wait_skips_open_ui(self) -> None:
+        code, out, _err, info = self._run_launch(ready=False, extra=["--no-wait"])
+        self.assertEqual(code, 0)
+        self.assertIn("still loading", out)
+        self.assertEqual(info["start_kwargs"]["wait_ready_seconds"], 0.0)
+        info["open"].assert_not_called()
+
+    def test_cli_status_stop_settings_and_setup_dispatch(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        running = {
+            "running": True,
+            "ready": True,
+            "health": "ok",
+            "host": "127.0.0.1",
+            "port": 8080,
+            "pid": 4321,
+            "model_name": "Tiny",
+            "untracked": True,
+        }
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.get_server_status", return_value=running),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(main(["--config", str(cfg_path), "--status", "--json"]), 0)
+        parsed = json.loads(out.getvalue())
+        self.assertTrue(parsed["untracked"])
+
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.get_server_status", return_value=running),
+            patch("gguf_run.cli.stop_server", return_value=[4321]),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(main(["--config", str(cfg_path), "--stop"]), 0)
+        self.assertIn("PID 4321", out.getvalue())
+
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.stop_server", return_value=[]),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(main(["--config", str(cfg_path), "--stop", "--stop-all"]), 0)
+        self.assertIn("Stopped any running llama-server processes.", out.getvalue())
+
+        with (
+            patch("gguf_run.cli.run_settings_menu", return_value=AppConfig()) as mock_settings,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["--config", str(cfg_path), "--settings"]), 0)
+            mock_settings.assert_called_once()
+            self.assertEqual(mock_settings.call_args.kwargs["config_path"], Path(cfg_path))
+
+        with (
+            patch("gguf_run.cli.suggest_model_dirs", return_value=[]),
+            patch("gguf_run.cli.run_first_run_setup", return_value=AppConfig()) as mock_setup,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["--config", str(cfg_path), "--setup"]), 0)
+            mock_setup.assert_called_once()
+
+    def test_cli_interactive_menu_status_stop_opencode_quit(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        save_config(AppConfig(models_dirs=(str(self.tmp_dir),), setup_complete=True), path=cfg_path)
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        running = {
+            "running": True,
+            "ready": True,
+            "health": "ok",
+            "host": "127.0.0.1",
+            "port": 8080,
+            "pid": 99,
+            "model_name": "Tiny",
+            "log_path": "x.log",
+        }
+        calls: list[dict] = []
+
+        def fake_menu(_cfg, _status, **kwargs):
+            calls.append(kwargs)
+            return ["status", "stop", "opencode", "quit"][len(calls) - 1]
+
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.prompt_main_menu_action", side_effect=fake_menu),
+            patch("gguf_run.cli.get_server_status", return_value=running),
+            patch("gguf_run.cli.get_opencode_integration_status", return_value={"installed": False}),
+            patch("gguf_run.cli.stop_server", return_value=[99]) as mock_stop,
+            patch("gguf_run.cli.install_opencode_integration", return_value=(True, "linked ok")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--interactive",
+                "--models-dir", str(self.tmp_dir),
+                "--no-hf",
+            ])
+        self.assertEqual(code, 0)
+        mock_stop.assert_called_once()
+        self.assertIn("Running (ready)", calls[1]["notice"])
+        self.assertIn("Stopped llama-server (PID 99)", calls[2]["notice"])
+        self.assertIn("linked ok", calls[3]["notice"])
+
+    def test_cli_interactive_picker_eof_and_quit(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        save_config(AppConfig(models_dirs=(str(self.tmp_dir),), setup_complete=True), path=cfg_path)
+        model_file = self.tmp_dir / "tiny-Q4_K_M.gguf"
+        model_file.write_bytes(build_synthetic_gguf([("general.name", 8, _pack_gguf_str("Tiny"))]))
+        meta = read_gguf_metadata(model_file)
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        fake_fit = FitEstimate(1.0, 0.1, 0.5, 1.6, "fits_vram", "fits in VRAM", 99, 16384, False)
+        for side_effect, expected in (
+            (EOFError(), 0),
+            ("q", 0),
+        ):
+            with (
+                patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+                patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+                patch("gguf_run.cli.prompt_main_menu_action", return_value="launch"),
+                patch("gguf_run.cli.get_server_status", return_value={"running": False}),
+                patch("gguf_run.cli.get_opencode_integration_status", return_value={"installed": False}),
+                patch("gguf_run.cli.discover_gguf_models", return_value=[meta]),
+                patch("gguf_run.cli.estimate_fit", return_value=fake_fit),
+                patch("builtins.input", side_effect=side_effect),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code = main([
+                    "--config", str(cfg_path),
+                    "--interactive",
+                    "--models-dir", str(self.tmp_dir),
+                    "--no-hf",
+                ])
+            self.assertEqual(code, expected)
+
+    def test_cli_version_and_flag_errors(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("gguf-run", out.getvalue())
+
+        cfg_path = self.tmp_dir / "config.json"
+        for argv, snippet in [
+            (["--port", "0", "--list"], "Invalid --port"),
+            (["--port", "70000", "--list"], "Invalid --port"),
+            (["--models-dir", "", "--list"], "Invalid --models-dir"),
+            (["--json", "--status"], None),
+        ]:
+            if snippet is None:
+                continue
+            stderr = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = main(["--config", str(cfg_path), *argv])
+            self.assertEqual(code, 2, argv)
+            self.assertIn(snippet, stderr.getvalue(), argv)
+
+        stderr = io.StringIO()
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=None),
+            patch("gguf_run.cli.detect_hardware", return_value=HardwareInfo(16.0, 8.0, 0.0, 0.0)),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            patch("gguf_run.cli.sys.stdin.isatty", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(["--config", str(cfg_path), "--models-dir", str(self.tmp_dir), "--no-hf"])
+        self.assertEqual(code, 2)
+        self.assertIn("No model specified", stderr.getvalue())
 
 
 if __name__ == "__main__":

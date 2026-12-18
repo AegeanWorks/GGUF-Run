@@ -121,6 +121,109 @@ class TestGgufMeta(unittest.TestCase):
         self.assertEqual(meta.block_count, 7)
         self.assertTrue(meta.header_parsed)
 
+    def test_v2_header_parses_and_v1_falls_back(self) -> None:
+        body = (
+            b"GGUF"
+            + struct.pack("<I", 2)
+            + struct.pack("<Q", 0)
+            + struct.pack("<Q", 3)
+            + _pack_gguf_str("general.architecture") + struct.pack("<I", 8) + _pack_gguf_str("llama")
+            + _pack_gguf_str("general.name") + struct.pack("<I", 8) + _pack_gguf_str("V2 Model")
+            + _pack_gguf_str("llama.block_count") + struct.pack("<I", 4) + struct.pack("<I", 24)
+        )
+        v2 = self.tmp_dir / "v2.gguf"
+        v2.write_bytes(body)
+        meta = read_gguf_metadata(v2)
+        self.assertTrue(meta.header_parsed)
+        self.assertEqual(meta.architecture, "llama")
+        self.assertEqual(meta.display_name, "V2 Model")
+        self.assertEqual(meta.block_count, 24)
+
+        v1 = self.tmp_dir / "v1.gguf"
+        v1.write_bytes(b"GGUF" + struct.pack("<I", 1) + body[8:])
+        meta_v1 = read_gguf_metadata(v1)
+        self.assertFalse(meta_v1.header_parsed)
+        self.assertEqual(meta_v1.display_name, "v1")
+
+    def test_repo_url_extraction_and_mis_typed_integers(self) -> None:
+        payload = build_synthetic_gguf([
+            ("general.architecture", 8, _pack_gguf_str("llama")),
+            ("general.name", 8, _pack_gguf_str("Repo Model")),
+            ("general.repo_url", 8, _pack_gguf_str("https://huggingface.co/org/repo-model")),
+            ("llama.block_count", 8, _pack_gguf_str("not-an-int")),
+            ("llama.context_length", 4, struct.pack("<I", 8192)),
+            ("qwen2.block_count", 4, struct.pack("<I", 99)),
+        ])
+        path = self.tmp_dir / "repo.gguf"
+        path.write_bytes(payload)
+        meta = read_gguf_metadata(path)
+        self.assertEqual(meta.hf_repo, "org/repo-model")
+        self.assertIsNone(meta.block_count)
+        self.assertEqual(meta.context_length, 8192)
+
+    def test_classify_architecture_and_pipeline_matrix(self) -> None:
+        from gguf_run.gguf_meta import classify_model_type
+
+        self.assertEqual(classify_model_type("x", architecture="llava"), "vision")
+        self.assertEqual(classify_model_type("x", architecture="qwen2_vl"), "vision")
+        self.assertEqual(classify_model_type("x", architecture="bert"), "embed")
+        self.assertEqual(classify_model_type("x", architecture="nomic-bert"), "embed")
+        self.assertEqual(classify_model_type("x", architecture="whisper"), "audio")
+        self.assertEqual(classify_model_type("x", architecture="flux"), "image")
+        self.assertEqual(classify_model_type("x", pipeline_tag="text-to-image"), "image")
+        self.assertEqual(classify_model_type("x", pipeline_tag="feature-extraction"), "embed")
+        self.assertEqual(classify_model_type("x", pipeline_tag="automatic-speech-recognition"), "audio")
+        self.assertEqual(classify_model_type("x", pipeline_tag="visual-question-answering"), "vision")
+
+    def test_parser_limit_helpers(self) -> None:
+        import io
+
+        from gguf_run import gguf_meta
+
+        stream = io.BytesIO(b"abcdef")
+        with self.assertRaises(ValueError):
+            gguf_meta._bounded_seek(stream, -1)
+        with self.assertRaises(EOFError):
+            gguf_meta._bounded_seek(stream, 100)
+
+        # Unsupported value/element type.
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(io.BytesIO(b""), 99)
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(io.BytesIO(struct.pack("<IQ", 99, 0)), gguf_meta._TYPE_ARRAY)
+
+        # String array count above cap is rejected before touching payload.
+        huge_str_array = struct.pack("<IQ", gguf_meta._TYPE_STRING, gguf_meta.MAX_ARRAY_SKIP_STRING_COUNT + 1)
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(io.BytesIO(huge_str_array), gguf_meta._TYPE_ARRAY)
+
+        # Scalar array count above the 8x cap is rejected.
+        huge_scalar = struct.pack("<IQ", gguf_meta._TYPE_UINT8, gguf_meta.MAX_ARRAY_SKIP_STRING_COUNT * 8 + 1)
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(io.BytesIO(huge_scalar), gguf_meta._TYPE_ARRAY)
+
+        # Nested array count cap.
+        nested = struct.pack("<IQ", gguf_meta._TYPE_ARRAY, 1025)
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(io.BytesIO(nested), gguf_meta._TYPE_ARRAY)
+
+        # Depth cap.
+        deep = io.BytesIO(b"")
+        with self.assertRaises(ValueError):
+            gguf_meta._skip_value(deep, gguf_meta._TYPE_UINT8, _depth=9)
+
+        # Skipping a non-kept string advances past its bytes.
+        data = struct.pack("<Q", 3) + b"abc" + b"TAIL"
+        s = io.BytesIO(data)
+        gguf_meta._read_string(s, keep=False)
+        self.assertEqual(s.read(), b"TAIL")
+
+        # _read_value on an array returns None and leaves the stream aligned.
+        arr = struct.pack("<IQ", gguf_meta._TYPE_UINT32, 2) + struct.pack("<II", 1, 2) + b"END"
+        v = io.BytesIO(arr)
+        self.assertIsNone(gguf_meta._read_value(v, gguf_meta._TYPE_ARRAY))
+        self.assertEqual(v.read(), b"END")
+
 
 if __name__ == "__main__":
     unittest.main()

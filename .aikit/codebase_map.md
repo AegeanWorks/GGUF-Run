@@ -6,14 +6,14 @@
 ---
 
 ## 📊 Codebase Metrics
-- **Total Python Modules**: `27`
-- **Total Classes**: `26`
+- **Total Python Modules**: `28`
+- **Total Classes**: `27`
 - **Total Top-Level Functions**: `167`
-- **Total Class Methods**: `137`
-- **Total Source Lines**: `11163`
+- **Total Class Methods**: `200`
+- **Total Source Lines**: `12972`
 
 ## 🧭 Map Coverage
-- **Indexed**: python (`27` module(s))
+- **Indexed**: python (`28` module(s))
 - **Not indexed by this map**: none (all source languages are indexed)
 
 ---
@@ -186,7 +186,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2852` lines
+**Size**: `2853` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -384,7 +384,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `334` lines
+**Size**: `600` lines
 
 **Classes:**
 - `class TestCli`
@@ -405,13 +405,21 @@
   - Method `.test_cli_host_and_alias_validation_and_normalization()`
   - Method `.test_cli_save_dir_skips_missing_models_dirs()`
   - Method `.test_cli_context_parse_rejects_unicode_digits()`
+  - Method `._launch_fixture()`
+  - Method `._run_launch(*, ready, extra)`
+  - Method `.test_cli_launch_success_persists_syncs_and_warns_nonloopback()`
+  - Method `.test_cli_launch_not_ready_no_wait_skips_open_ui()`
+  - Method `.test_cli_status_stop_settings_and_setup_dispatch()`
+  - Method `.test_cli_interactive_menu_status_stop_opencode_quit()`
+  - Method `.test_cli_interactive_picker_eof_and_quit()`
+  - Method `.test_cli_version_and_flag_errors()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `520` lines
+**Size**: `875` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -433,13 +441,25 @@
   - Method `.test_ipv6_hosts_are_bracketed_and_endpoint_mismatch_reported()`
   - Method `.test_install_can_prune_previous_alias()`
   - Method `.test_config_quarantine_bak_format_version_and_validation()`
+  - Method `.test_find_llama_server_preference_and_ranking()`
+  - Method `.test_suggest_model_dirs_recursive_vs_downloads_top_level()`
+  - Method `.test_discovery_threadpool_and_metadata_cache()`
+  - Method `.test_strip_jsonc_block_comments_and_escaped_quotes()`
+  - Method `.test_sync_opencode_config_error_matrix_and_write_failure()`
+  - Method `.test_install_existing_provider_without_models_settings_and_noop()`
+  - Method `.test_install_into_bom_config_discloses_bom_removal()`
+  - Method `.test_reload_detail_and_suffix_matrix()`
+  - Method `.test_opencode_status_nonobject_root_and_cache_eviction()`
+  - Method `.test_config_quarantines_bad_utf8_and_nonobject_and_malformed_version()`
+  - Method `.test_config_env_overrides_and_atomic_replace_failure_cleanup()`
+  - Method `.test_config_from_dict_validation_matrix()`
 
 ---
 
 ### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
 > *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
 
-**Size**: `110` lines
+**Size**: `281` lines
 
 **Classes:**
 - `class TestFitAndHardware`
@@ -448,13 +468,19 @@
   - Method `.test_fit_verdicts()`
   - Method `.test_unknown_layers_do_not_claim_partial_offload_with_ngl_zero()`
   - Method `.test_parse_llama_list_devices()`
+  - Method `.test_parse_llama_list_devices_fallback_units()`
+  - Method `.test_detect_vram_nvidia_and_rocm_parsers()`
+  - Method `.test_detect_hardware_fallback_chain()`
+  - Method `.test_detect_hardware_apple_unified_memory()`
+  - Method `.test_detect_ram_macos_vm_stat_math()`
+  - Method `.test_fit_exact_values_and_clamps()`
 
 ---
 
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `126` lines
+**Size**: `229` lines
 
 **Classes:**
 - `class TestGgufMeta`
@@ -464,6 +490,10 @@
   - Method `.test_truncated_kv_salvages_parsed_metadata()`
   - Method `.test_falls_back_cleanly_on_non_gguf_file()`
   - Method `.test_oversized_kept_string_stays_stream_aligned()`
+  - Method `.test_v2_header_parses_and_v1_falls_back()`
+  - Method `.test_repo_url_extraction_and_mis_typed_integers()`
+  - Method `.test_classify_architecture_and_pipeline_matrix()`
+  - Method `.test_parser_limit_helpers()`
 
 **Functions:**
 - `def _pack_gguf_str(text)`
@@ -474,7 +504,7 @@
 ### [`tests/test_gui_tui.py`](tests/test_gui_tui.py)
 > *Headless unit tests for GUI pure logic and TUI rendering/color helpers.*
 
-**Size**: `329` lines
+**Size**: `412` lines
 
 **Classes:**
 - `class TestGuiPureLogic`
@@ -497,6 +527,9 @@
   - Method `.test_colors_enabled_respects_tty_no_color_and_windows_vt()`
   - Method `.test_enable_windows_vt_sets_flag_on_success_and_failure()`
   - Method `.test_clear_screen_is_safe_headless_and_swallows_windows_errors()`
+  - Method `.test_launch_gui_import_error_is_wrapped()`
+  - Method `.test_launch_gui_no_display_is_wrapped()`
+  - Method `.test_launch_gui_constructs_window_without_display_errors()`
 
 **Functions:**
 - `def _meta(path, name, *, model_type, quant, size_gb)`
@@ -507,7 +540,7 @@
 ### [`tests/test_hf_download.py`](tests/test_hf_download.py)
 > *Unit tests for Hugging Face GGUF search and download helpers.*
 
-**Size**: `417` lines
+**Size**: `577` lines
 
 **Classes:**
 - `class _FakeResponse`
@@ -537,13 +570,20 @@
   - Method `.test_cli_download_save_dir_persists_models_dir_and_dest()`
   - Method `.test_cli_download_flag_validation()`
   - Method `.test_choose_hf_files_rejects_ambiguous_basenames()`
+  - Method `.test_redirect_handler_allows_hf_cdn_and_blocks_others()`
+  - Method `.test_search_hf_gguf_models_parsing_and_cap()`
+  - Method `.test_complete_part_finalizes_without_network()`
+  - Method `.test_resume_range_mismatch_restarts_once_then_fails()`
+  - Method `.test_download_http_error_matrix_and_progress()`
+  - Method `.test_zero_byte_and_unexpected_status_are_rejected()`
+  - Method `.test_parse_content_range_edges()`
 
 ---
 
 ### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
 > *Unit tests for model type classification and cached Hugging Face lookup.*
 
-**Size**: `156` lines
+**Size**: `280` lines
 
 **Classes:**
 - `class TestHfLookupAndModelTypes`
@@ -555,13 +595,17 @@
   - Method `.test_transient_fetch_errors_are_not_cached()`
   - Method `.test_http_get_json_distinguishes_404_from_transient_errors()`
   - Method `.test_fetch_model_info_propagates_transient_error()`
+  - Method `.test_http_get_json_success_oversized_bad_json_and_non_hf_url()`
+  - Method `.test_fetch_search_fallback_skips_irrelevant_hits()`
+  - Method `.test_enrich_caps_lookups_retries_generic_errors_and_applies_cache_when_disabled()`
+  - Method `.test_corrupt_cache_file_is_ignored()`
 
 ---
 
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `268` lines
+**Size**: `495` lines
 
 **Classes:**
 - `class TestServerLifecycle`
@@ -578,13 +622,19 @@
   - Method `.test_reserved_flags_include_short_port_alias()`
   - Method `.test_start_server_rejects_negative_wait_ready_seconds()`
   - Method `.test_is_port_in_use_probes_every_resolved_address()`
+  - Method `.test_stop_server_posix_escalates_and_keeps_state_when_unconfirmed()`
+  - Method `.test_stop_all_uses_platform_commands()`
+  - Method `.test_is_pid_running_posix_ps_fallback()`
+  - Method `.test_check_health_http_status_and_ipv6_url()`
+  - Method `.test_start_server_payload_argv_wait_zero_and_write_failure()`
+  - Method `.test_get_server_status_ready_loading_untracked_matrix()`
 
 ---
 
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `349` lines
+**Size**: `559` lines
 
 **Classes:**
 - `class TestSettingsMenu`
@@ -604,5 +654,28 @@
   - Method `.test_first_run_setup_save_failure_still_returns_in_memory_config()`
   - Method `.test_first_run_setup_engine_prompt_matches_keep_current_behavior()`
   - Method `.test_settings_menu_link_exception_is_reported_as_notice()`
+  - Method `.test_first_run_eof_at_steps_two_three_and_four_keeps_config()`
+  - Method `.test_first_run_suggestions_select_and_invalid_inputs_retry()`
+  - Method `.test_first_run_invalid_engine_path_keeps_auto_or_current()`
+  - Method `.test_settings_menu_typed_folder_add_auto_engine_and_cache_notice()`
+  - Method `.test_settings_menu_eof_at_subprompts_and_main_prompt()`
+  - Method `.test_settings_menu_cache_unlink_failure_is_reported()`
+  - Method `.test_main_menu_status_stop_mapping_running_and_eof()`
+
+---
+
+### [`tests/test_validation.py`](tests/test_validation.py)
+> *Unit tests for shared validation helpers.*
+
+**Size**: `109` lines
+
+**Classes:**
+- `class TestValidation`
+  - Method `.test_validate_host_matrix()`
+  - Method `.test_parse_context_bounds_and_unicode_digits()`
+  - Method `.test_to_int_strict_and_port()`
+  - Method `.test_alias_and_url_helpers()`
+  - Method `.test_loopback_host_matrix()`
+  - Method `.test_parse_host_port_input_matrix()`
 
 ---

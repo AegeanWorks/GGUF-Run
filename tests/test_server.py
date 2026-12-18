@@ -125,15 +125,16 @@ class TestServerLifecycle(unittest.TestCase):
         model = self.tmp_dir / "model.gguf"
         exe.write_bytes(b"exe")
         model.write_bytes(b"GGUF")
-        with self.assertRaisesRegex(ValueError, "--port"):
-            start_server(
-                exe,
-                model,
-                "Demo",
-                extra_args=("--port", "9000"),
-                state_path=self.tmp_dir / "server.json",
-                log_path=self.tmp_dir / "server.log",
-            )
+        with patch("gguf_run.server.is_port_in_use", return_value=False):
+            with self.assertRaisesRegex(ValueError, "--port"):
+                start_server(
+                    exe,
+                    model,
+                    "Demo",
+                    extra_args=("--port", "9000"),
+                    state_path=self.tmp_dir / "server.json",
+                    log_path=self.tmp_dir / "server.log",
+                )
 
     def test_start_server_early_exit_cleans_state_and_raises_with_tail(self) -> None:
         exe = self.tmp_dir / "llama-server.exe"
@@ -262,6 +263,232 @@ class TestServerLifecycle(unittest.TestCase):
             patch("gguf_run.server.socket.socket", side_effect=lambda *_a: FakeSocket()),
         ):
             self.assertTrue(is_port_in_use("localhost", 8080))
+
+    def test_stop_server_posix_escalates_and_keeps_state_when_unconfirmed(self) -> None:
+        state_path = self.tmp_dir / "server.json"
+        state_path.write_text(json.dumps({"pid": 2222, "host": "127.0.0.1", "port": 8080}), encoding="utf-8")
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+            patch("gguf_run.server._terminate_pid") as mock_term,
+            patch("gguf_run.server._wait_pid_exit", side_effect=[False, True]) as mock_wait,
+            patch("gguf_run.server._force_kill_pid", return_value=True) as mock_force,
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+        ):
+            stopped = stop_server(state_path=state_path, stop_all_llama_servers=False)
+        self.assertEqual(stopped, [2222])
+        mock_term.assert_called_once_with(2222)
+        self.assertEqual(mock_wait.call_count, 2)
+        mock_force.assert_called_once_with(2222)
+        self.assertFalse(state_path.exists())
+
+        state_path.write_text(json.dumps({"pid": 2222, "host": "127.0.0.1", "port": 8080}), encoding="utf-8")
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+            patch("gguf_run.server._terminate_pid"),
+            patch("gguf_run.server._wait_pid_exit", return_value=False),
+            patch("gguf_run.server._force_kill_pid", return_value=True),
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+        ):
+            stop_server(state_path=state_path, stop_all_llama_servers=False)
+        self.assertTrue(state_path.exists())
+
+    def test_stop_all_uses_platform_commands(self) -> None:
+        state_path = self.tmp_dir / "missing_server.json"
+        with (
+            patch("gguf_run.server.platform.system", return_value="Windows"),
+            patch("gguf_run.server.subprocess.run") as mock_run,
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+        ):
+            stop_server(state_path=state_path, stop_all_llama_servers=True)
+        mock_run.assert_called_once()
+        argv = mock_run.call_args.args[0]
+        self.assertEqual(argv[:2], ["taskkill", "/IM"])
+        self.assertIn("llama-server.exe", argv)
+
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server.subprocess.run") as mock_run,
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+        ):
+            stop_server(state_path=state_path, stop_all_llama_servers=True)
+        mock_run.assert_called_once()
+        self.assertEqual(mock_run.call_args.args[0], ["pkill", "-x", "llama-server"])
+
+    def test_is_pid_running_posix_ps_fallback(self) -> None:
+        fake_proc = MagicMock(stdout="llama-server -m model.gguf\n", returncode=0)
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server.os.kill", return_value=None),
+            patch("gguf_run.server.Path.is_file", return_value=False),
+            patch("gguf_run.server.subprocess.run", return_value=fake_proc),
+        ):
+            self.assertTrue(_is_pid_running(3333, require_llama_server=True))
+        fake_other = MagicMock(stdout="python train.py\n", returncode=0)
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server.os.kill", return_value=None),
+            patch("gguf_run.server.Path.is_file", return_value=False),
+            patch("gguf_run.server.subprocess.run", return_value=fake_other),
+        ):
+            self.assertFalse(_is_pid_running(3333, require_llama_server=True))
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server.os.kill", side_effect=OSError("no such process")),
+        ):
+            self.assertFalse(_is_pid_running(3333, require_llama_server=False))
+        self.assertFalse(_is_pid_running(0))
+        self.assertFalse(_is_pid_running(True))  # type: ignore[arg-type]
+
+    def test_check_health_http_status_and_ipv6_url(self) -> None:
+        busy = MagicMock()
+        busy.status = 503
+        busy.__enter__.return_value = busy
+        opener = MagicMock()
+        opener.open.return_value = busy
+        with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+            self.assertEqual(check_health("127.0.0.1", 8080), (False, "http 503"))
+
+        ok = MagicMock()
+        ok.status = 200
+        ok.__enter__.return_value = ok
+        opener = MagicMock()
+        opener.open.return_value = ok
+        with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+            self.assertEqual(check_health("::1", 8080), (True, "ok"))
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://[::1]:8080/health")
+
+        err_400 = urllib.error.HTTPError("http://127.0.0.1:8080/health", 400, "Bad", {}, None)
+        opener = MagicMock()
+        opener.open.side_effect = err_400
+        with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+            self.assertEqual(check_health("127.0.0.1", 8080), (False, "http 400"))
+        err_400.close()
+
+    def test_start_server_payload_argv_wait_zero_and_write_failure(self) -> None:
+        exe = self.tmp_dir / "llama-server.exe"
+        model = self.tmp_dir / "model.gguf"
+        exe.write_bytes(b"exe")
+        model.write_bytes(b"GGUF")
+        state_path = self.tmp_dir / "server.json"
+        log_path = self.tmp_dir / "server.log"
+        fake_proc = MagicMock(pid=4242)
+        fake_proc.poll.return_value = None
+        with (
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+            patch("gguf_run.server.subprocess.Popen", return_value=fake_proc) as mock_popen,
+            patch("gguf_run.server.check_health", return_value=(True, "ok")),
+        ):
+            handle = start_server(
+                exe,
+                model,
+                "Demo",
+                ctx=8192,
+                gpu_layers=12,
+                host="127.0.0.1",
+                port=8123,
+                alias="demo",
+                wait_ready_seconds=0.2,
+                flash_attn=True,
+                extra_args=("--parallel", "2"),
+                state_path=state_path,
+                log_path=log_path,
+            )
+        self.assertTrue(handle.ready)
+        argv = mock_popen.call_args.args[0]
+        self.assertEqual(
+            argv,
+            [
+                str(exe), "-m", str(model), "-c", "8192", "-ngl", "12",
+                "--alias", "demo", "--host", "127.0.0.1", "--port", "8123",
+                "--flash-attn", "on", "--parallel", "2",
+            ],
+        )
+        payload = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["pid"], 4242)
+        self.assertEqual(payload["model_path"], str(model))
+        self.assertEqual(payload["model_name"], "Demo")
+        self.assertEqual(payload["host"], "127.0.0.1")
+        self.assertEqual(payload["port"], 8123)
+        self.assertEqual(payload["ctx"], 8192)
+        self.assertEqual(payload["gpu_layers"], 12)
+        self.assertEqual(payload["alias"], "demo")
+        self.assertEqual(payload["log_path"], str(log_path))
+
+        # wait_ready_seconds=0 returns immediately with ready False.
+        fake_proc2 = MagicMock(pid=4243)
+        fake_proc2.poll.return_value = None
+        with (
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+            patch("gguf_run.server.subprocess.Popen", return_value=fake_proc2),
+        ):
+            handle2 = start_server(
+                exe, model, "Demo", wait_ready_seconds=0.0,
+                state_path=state_path, log_path=log_path,
+            )
+        self.assertFalse(handle2.ready)
+
+        # State write failure terminates the started process and re-raises.
+        fake_proc3 = MagicMock(pid=4244)
+        fake_proc3.poll.return_value = None
+        with (
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+            patch("gguf_run.server.subprocess.Popen", return_value=fake_proc3),
+            patch("gguf_run.server.write_json_atomic", side_effect=OSError("disk full")),
+            patch("gguf_run.server._terminate_pid") as mock_term,
+        ):
+            with self.assertRaises(OSError):
+                start_server(
+                    exe, model, "Demo", wait_ready_seconds=0.0,
+                    state_path=state_path, log_path=log_path,
+                )
+        mock_term.assert_called_once_with(4244)
+
+        with self.assertRaises(FileNotFoundError):
+            start_server(exe, self.tmp_dir / "missing.gguf", "Demo", state_path=state_path, log_path=log_path)
+        with self.assertRaises(FileNotFoundError):
+            start_server(self.tmp_dir / "missing.exe", model, "Demo", state_path=state_path, log_path=log_path)
+
+    def test_get_server_status_ready_loading_untracked_matrix(self) -> None:
+        state_path = self.tmp_dir / "server.json"
+        state_path.write_text(
+            json.dumps({"pid": 777, "host": "127.0.0.1", "port": 8080, "model_name": "Tiny"}),
+            encoding="utf-8",
+        )
+        with (
+            patch("gguf_run.server.check_health", return_value=(True, "ok")),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+        ):
+            ready = get_server_status(state_path=state_path)
+        self.assertTrue(ready["running"])
+        self.assertTrue(ready["ready"])
+        self.assertFalse(ready["untracked"])
+        self.assertEqual(ready["model_name"], "Tiny")
+
+        with (
+            patch("gguf_run.server.check_health", return_value=(False, "loading")),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+        ):
+            loading = get_server_status(state_path=state_path)
+        self.assertTrue(loading["running"])
+        self.assertFalse(loading["ready"])
+        self.assertEqual(loading["health"], "loading")
+        self.assertFalse(loading["untracked"])
+
+        state_path.unlink()
+        with (
+            patch("gguf_run.server.check_health", return_value=(True, "ok")),
+            patch("gguf_run.server._is_pid_running", return_value=False),
+        ):
+            untracked = get_server_status(state_path=state_path)
+        self.assertTrue(untracked["running"])
+        self.assertTrue(untracked["untracked"])
+
+        with patch("gguf_run.server.check_health", return_value=(False, "unreachable")):
+            stopped = get_server_status(state_path=state_path)
+        self.assertFalse(stopped["running"])
 
 
 if __name__ == "__main__":
