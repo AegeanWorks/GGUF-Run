@@ -8,6 +8,8 @@
 
 Zero-friction launcher for `llama-server` with a fast native dark-mode desktop GUI (plus terminal CLI) that auto-discovers GGUF models and checks live VRAM fit. Double-click, pick a model, enter context, and launch.
 
+> **Archived**: No longer maintained; retired after its maintenance and audit work completed. (archived 2026-12-18). This project is read-only; its GitHub repository is archived.
+
 ## ⚡ 30-Second Cold-Start Quick Reference
 
 - **Runtime Prerequisites**: Python 3.9 or newer (standard library only, zero `pip` dependencies) and a `llama-server` binary (on `PATH`, or installed via LM Studio / [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)).

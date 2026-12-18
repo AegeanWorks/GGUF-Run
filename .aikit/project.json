@@ -1,4 +1,10 @@
 {
+  "archive_description": "Zero-friction launcher for llama-server with a fast native dark-mode desktop GUI (plus terminal CLI) that auto-discovers GGUF models and checks live VRAM fit. Double-click, pick a model, enter context, and launch.",
+  "archive_origin": "projects/gguf-run",
+  "archive_reason": "No longer maintained; retired after its maintenance and audit work completed.",
+  "archive_repo": "AegeanWorks/GGUF-Run",
+  "archived": true,
+  "archived_at": "2026-12-18",
   "created": "2026-12-15",
   "gate_outputs": [],
   "gates": {},
