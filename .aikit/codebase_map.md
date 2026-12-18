@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `28`
 - **Total Classes**: `29`
-- **Total Top-Level Functions**: `175`
-- **Total Class Methods**: `227`
-- **Total Source Lines**: `13861`
+- **Total Top-Level Functions**: `182`
+- **Total Class Methods**: `236`
+- **Total Source Lines**: `14430`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`28` module(s))
@@ -48,7 +48,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `1386` lines
+**Size**: `1416` lines
 
 **Functions:**
 - `def format_ctx(tokens)` - *Format a context size concisely (e.g., 16384 -> '16k', 131072 -> '128k').*
@@ -101,7 +101,7 @@
 ### [`gguf_run/config.py`](gguf_run/config.py)
 > *Atomic configuration persistence for gguf-run.*
 
-**Size**: `313` lines
+**Size**: `344` lines
 
 **Classes:**
 - `class ConfigVersionError` - *Raised when saving would overwrite a config from a newer gguf-run version.*
@@ -116,6 +116,7 @@
 - `def write_json_atomic(path, payload)` - *Atomically write JSON as UTF-8 (no BOM) with fsync and bounded replace retries.*
 - `def _quarantine_corrupt(target)` - *Keep a copy of an unparseable config so the next save cannot erase it.*
 - `def load_config(path)` - *Load config from disk, returning defaults if missing or unreadable.*
+- `def _migrate_config(raw, from_version)` - *Apply registered migration steps from `from_version` to the current format.*
 - `def _existing_format_version(target)`
 - `def save_config(cfg, path)` - *Save config atomically (with a `.bak` copy) and return the written path.*
 
@@ -143,15 +144,16 @@
 ### [`gguf_run/fit.py`](gguf_run/fit.py)
 > *VRAM and RAM fit estimation for GGUF models using exact KV-cache math.*
 
-**Size**: `184` lines
+**Size**: `213` lines
 
 **Classes:**
 - `class FitEstimate` - *Memory footprint and hardware fit verdict for a GGUF model at a target context.*
 
 **Functions:**
-- `def estimate_kv_cache_gb(meta, context_length, kv_bytes_per_elem)` - *Estimate KV cache footprint in GB.*
-- `def _max_context_for_budget(meta, budget_gb, kv_bytes_per_elem)` - *Compute the largest power-of-two/standard context that fits in budget_gb.*
-- `def estimate_fit(meta, hw, context_length, kv_bytes_per_elem)` - *Evaluate whether a GGUF model fits on the detected hardware at context_length.*
+- `def kv_bytes_per_elem_for(kv_cache_type)` - *Bytes per KV cache element for f16, q8_0 or q4_0 (unknown -> f16).*
+- `def estimate_kv_cache_gb(meta, context_length, kv_bytes_per_elem, kv_cache_type)` - *Estimate KV cache footprint in GB.*
+- `def _max_context_for_budget(meta, budget_gb, kv_bytes_per_elem, kv_cache_type)` - *Compute the largest power-of-two/standard context that fits in budget_gb.*
+- `def estimate_fit(meta, hw, context_length, kv_bytes_per_elem, kv_cache_type)` - *Evaluate whether a GGUF model fits on the detected hardware at context_length.*
 
 ---
 
@@ -191,7 +193,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2866` lines
+**Size**: `2887` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -220,7 +222,7 @@
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `250` lines
+**Size**: `298` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
@@ -234,6 +236,8 @@
 - `def _detect_ram_macos()`
 - `def _detect_vram_nvidia_smi()`
 - `def _detect_vram_rocm_smi()` - *Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi.*
+- `def _parse_system_profiler_vram(output)` - *Parse `system_profiler SPDisplaysDataType` VRAM lines, keeping the largest GPU.*
+- `def _detect_vram_macos_displays()` - *Best-effort VRAM probe for Intel/discrete GPUs on macOS via system_profiler.*
 - `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
 
 ---
@@ -298,7 +302,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `597` lines
+**Size**: `654` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -313,6 +317,7 @@
 - `def is_port_in_use(host, port)` - *Return True if a TCP listener is accepting connections on host:port.*
 - `def _no_proxy_opener()`
 - `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
+- `def list_server_models(host, port, timeout)` - *Best-effort GET /v1/models returning served model ids; empty on any failure.*
 - `def _load_state(state_path)`
 - `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid, *, require_llama_server)` - *Terminate `pid` after re-verifying its identity; returns True when signaled.*
@@ -323,14 +328,14 @@
 - `def _redact_sensitive(text)`
 - `def _open_server_log(log_path)` - *Open the server log for writing; mode 0600 on POSIX, default on Windows.*
 - `def _tail_log(log_path, max_lines, max_bytes)`
-- `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds, flash_attn, extra_args)` - *Launch llama-server detached and wait for /health readiness.*
+- `def start_server(llama_server_path, model_path, model_name, *, ctx, gpu_layers, host, port, alias, log_path, state_path, wait_ready_seconds, flash_attn, kv_cache_type, extra_args)` - *Launch llama-server detached and wait for /health readiness.*
 
 ---
 
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `599` lines
+**Size**: `623` lines
 
 **Functions:**
 - `def _on_off(flag)`
@@ -373,9 +378,11 @@
 ### [`gguf_run/validation.py`](gguf_run/validation.py)
 > *Shared validation and parsing helpers for hosts, ports, context and aliases.*
 
-**Size**: `172` lines
+**Size**: `189` lines
 
 **Functions:**
+- `def parse_kv_cache_type(raw)` - *Normalize a KV cache type name: f16 (default), q8_0, q4_0 (q8/q4 accepted).*
+- `def normalize_kv_cache_type(raw, *, default)` - *Validate a stored KV cache type; invalid values fall back to `default`.*
 - `def sanitize_text(text)` - *Replace terminal control characters (except tab/newline) with '?'.*
 - `def to_int_strict(text)` - *Parse a non-negative ASCII integer; superscripts and other Unicode digits fail.*
 - `def validate_host(raw)` - *Validate a bind host and return it without IPv6 brackets, or None if invalid.*
@@ -399,7 +406,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `699` lines
+**Size**: `765` lines
 
 **Classes:**
 - `class TestCli`
@@ -432,13 +439,15 @@
   - Method `.test_cli_setup_opencode_wires_config_and_no_reload()`
   - Method `.test_cli_launch_passes_opencode_config_and_reload_flag()`
   - Method `.test_cli_secret_server_arg_warns()`
+  - Method `.test_cli_kv_cache_type_validation_list_json_and_launch()`
+  - Method `.test_cli_launch_warns_when_models_probe_misses_alias()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `933` lines
+**Size**: `969` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -475,13 +484,14 @@
   - Method `.test_cwd_bin_is_not_auto_discovered()`
   - Method `.test_prune_alias_leaves_unrelated_providers_untouched()`
   - Method `.test_oversized_config_and_opencode_config_are_refused()`
+  - Method `.test_kv_cache_type_roundtrip_and_migration_hook()`
 
 ---
 
 ### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
 > *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
 
-**Size**: `281` lines
+**Size**: `353` lines
 
 **Classes:**
 - `class TestFitAndHardware`
@@ -496,6 +506,8 @@
   - Method `.test_detect_hardware_apple_unified_memory()`
   - Method `.test_detect_ram_macos_vm_stat_math()`
   - Method `.test_fit_exact_values_and_clamps()`
+  - Method `.test_kv_cache_type_scales_estimate_and_fit()`
+  - Method `.test_parse_system_profiler_vram_and_macos_fallback()`
 
 ---
 
@@ -638,7 +650,7 @@
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `547` lines
+**Size**: `638` lines
 
 **Classes:**
 - `class TestServerLifecycle`
@@ -664,13 +676,15 @@
   - Method `.test_check_health_blocks_redirects()`
   - Method `.test_tail_log_redacts_secrets_and_control_chars()`
   - Method `.test_terminate_pid_rechecks_identity_before_signaling()`
+  - Method `.test_start_server_kv_cache_type_flags_and_models_probe()`
+  - Method `.test_list_server_models_parses_and_degrades()`
 
 ---
 
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `559` lines
+**Size**: `591` lines
 
 **Classes:**
 - `class TestSettingsMenu`
@@ -697,13 +711,14 @@
   - Method `.test_settings_menu_eof_at_subprompts_and_main_prompt()`
   - Method `.test_settings_menu_cache_unlink_failure_is_reported()`
   - Method `.test_main_menu_status_stop_mapping_running_and_eof()`
+  - Method `.test_settings_menu_kv_cache_type_option()`
 
 ---
 
 ### [`tests/test_validation.py`](tests/test_validation.py)
 > *Unit tests for shared validation helpers.*
 
-**Size**: `116` lines
+**Size**: `131` lines
 
 **Classes:**
 - `class TestValidation`
@@ -713,6 +728,7 @@
   - Method `.test_alias_and_url_helpers()`
   - Method `.test_loopback_host_matrix()`
   - Method `.test_sanitize_text_replaces_controls_but_keeps_tab_newline()`
+  - Method `.test_kv_cache_type_aliases_and_defaults()`
   - Method `.test_parse_host_port_input_matrix()`
 
 ---

@@ -23,6 +23,10 @@ class HardwareInfo:
     vram_source: str = "none"
 
 
+# Apple Silicon reports unified memory; Metal can use roughly 75% of RAM as GPU memory.
+APPLE_UNIFIED_VRAM_RATIO = 0.75
+# system_profiler reports total VRAM only; assume 80% is free for the estimate.
+MACOS_DISPLAY_FREE_RATIO = 0.8
 _LIST_DEVICES_RE = re.compile(
     r"^\s*[^\s:]+:\s*(.+?)\s*\(\s*(\d+)\s*MiB\s*,\s*(\d+)\s*MiB\s+free\)",
     re.MULTILINE,
@@ -191,6 +195,45 @@ def _detect_vram_rocm_smi() -> Optional[tuple[str, float, float]]:
     return best
 
 
+_SP_VRAM_RE = re.compile(r"VRAM \((?:Total|Dynamic, Max)\):\s*(\d+(?:\.\d+)?)\s*(MB|GB)", re.IGNORECASE)
+_SP_CHIPSET_RE = re.compile(r"Chipset Model:\s*(.+)")
+
+
+def _parse_system_profiler_vram(output: str) -> Optional[tuple[str, float, float]]:
+    """Parse `system_profiler SPDisplaysDataType` VRAM lines, keeping the largest GPU."""
+    current_name: Optional[str] = None
+    best: Optional[tuple[str, float, float]] = None
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        chip = _SP_CHIPSET_RE.search(line)
+        if chip:
+            current_name = chip.group(1).strip()
+            continue
+        vram = _SP_VRAM_RE.search(line)
+        if not vram:
+            continue
+        value = float(vram.group(1))
+        unit = vram.group(2).lower()
+        total_gb = round(value / 1024.0 if unit == "mb" else value, 2)
+        if total_gb <= 0:
+            continue
+        free_gb = round(total_gb * MACOS_DISPLAY_FREE_RATIO, 2)
+        name = current_name or "macOS GPU"
+        if best is None or total_gb > best[1]:
+            best = (name, total_gb, free_gb)
+    return best
+
+
+def _detect_vram_macos_displays() -> Optional[tuple[str, float, float]]:
+    """Best-effort VRAM probe for Intel/discrete GPUs on macOS via system_profiler."""
+    if platform.system().lower() != "darwin":
+        return None
+    out = _run_capture(["system_profiler", "SPDisplaysDataType"], timeout=6.0)
+    if not out:
+        return None
+    return _parse_system_profiler_vram(out)
+
+
 def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
     """Detect system RAM and GPU VRAM using the best available local probe."""
     sys_name = platform.system().lower()
@@ -203,7 +246,7 @@ def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
 
     # Apple Silicon unified memory: Metal can use ~75% of RAM as GPU memory.
     if sys_name == "darwin" and platform.machine().lower() in ("arm64", "aarch64"):
-        usable_vram = round(total_ram * 0.75, 2)
+        usable_vram = round(total_ram * APPLE_UNIFIED_VRAM_RATIO, 2)
         free_vram = round(min(free_ram, usable_vram), 2)
         return HardwareInfo(
             total_ram_gb=total_ram,
@@ -238,6 +281,11 @@ def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
         if rocm:
             gpu_name, total_vram, free_vram = rocm
             source = "rocm-smi"
+    if total_vram <= 0.0 and sys_name == "darwin":
+        mac_gpu = _detect_vram_macos_displays()
+        if mac_gpu:
+            gpu_name, total_vram, free_vram = mac_gpu
+            source = "system_profiler"
 
     return HardwareInfo(
         total_ram_gb=total_ram,

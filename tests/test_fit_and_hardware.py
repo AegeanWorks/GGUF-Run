@@ -8,7 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from gguf_run import hardware
-from gguf_run.fit import _max_context_for_budget, estimate_fit, estimate_kv_cache_gb
+from gguf_run.fit import (
+    _max_context_for_budget,
+    estimate_fit,
+    estimate_kv_cache_gb,
+    kv_bytes_per_elem_for,
+)
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import (
     HardwareInfo,
@@ -275,6 +280,73 @@ class TestFitAndHardware(unittest.TestCase):
         # Small budget snaps to a 512-multiple; raw tokens around ~1500 -> 1024.
         # available = 6.0 + 0.5 + kv(1024=0.0547) ~= 0.055 -> raw ~1024.
         self.assertEqual(_max_context_for_budget(meta, 6.56), 1024)
+
+    def test_kv_cache_type_scales_estimate_and_fit(self) -> None:
+        self.assertEqual(kv_bytes_per_elem_for("f16"), 2.0)
+        self.assertAlmostEqual(kv_bytes_per_elem_for("q8_0"), 34.0 / 32.0)
+        self.assertAlmostEqual(kv_bytes_per_elem_for("q4_0"), 18.0 / 32.0)
+        self.assertEqual(kv_bytes_per_elem_for("bogus"), 2.0)
+        meta = self._sample_meta(size_gb=6.0)
+        f16, exact16 = estimate_kv_cache_gb(meta, 16384, kv_cache_type="f16")
+        q8, exact8 = estimate_kv_cache_gb(meta, 16384, kv_cache_type="q8_0")
+        q4, exact4 = estimate_kv_cache_gb(meta, 16384, kv_cache_type="q4_0")
+        self.assertTrue(exact16 and exact8 and exact4)
+        self.assertAlmostEqual(q8 / f16, (34.0 / 32.0) / 2.0, places=6)
+        self.assertAlmostEqual(q4 / f16, (18.0 / 32.0) / 2.0, places=6)
+
+        # A budget that only fits fully in VRAM with a quantized KV cache:
+        # f16 total = 6.0 + 0.5 + 0.88 = 7.38 > 7.2, q8 total ~= 6.97 <= 7.2.
+        hw = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=7.2, free_vram_gb=7.2)
+        fit_f16 = estimate_fit(meta, hw, context_length=16384, kv_cache_type="f16")
+        fit_q8 = estimate_fit(meta, hw, context_length=16384, kv_cache_type="q8_0")
+        self.assertNotEqual(fit_f16.status, "fits_vram")
+        self.assertEqual(fit_q8.status, "fits_vram")
+        self.assertLess(fit_q8.kv_cache_gb, fit_f16.kv_cache_gb)
+        # Explicit kv_bytes_per_elem still overrides.
+        override, _ = estimate_kv_cache_gb(meta, 16384, kv_bytes_per_elem=1.0)
+        self.assertAlmostEqual(override, f16 / 2.0, places=6)
+
+    def test_parse_system_profiler_vram_and_macos_fallback(self) -> None:
+        sample = """Graphics/Displays:
+
+    AMD Radeon Pro 5500M:
+
+      Chipset Model: AMD Radeon Pro 5500M
+      Type: GPU
+      VRAM (Total): 4096 MB
+
+    Intel Iris Plus Graphics:
+
+      Chipset Model: Intel Iris Plus Graphics
+      Type: GPU
+      VRAM (Dynamic, Max): 1536 MB
+"""
+        parsed = hardware._parse_system_profiler_vram(sample)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed[0], "AMD Radeon Pro 5500M")
+        self.assertAlmostEqual(parsed[1], 4.0, places=2)
+        self.assertAlmostEqual(parsed[2], 3.2, places=2)
+        gb_sample = "  Chipset Model: Test GPU\n  VRAM (Total): 8 GB\n"
+        gb_parsed = hardware._parse_system_profiler_vram(gb_sample)
+        assert gb_parsed is not None
+        self.assertAlmostEqual(gb_parsed[1], 8.0, places=2)
+        self.assertIsNone(hardware._parse_system_profiler_vram("no vram lines"))
+        self.assertIsNone(hardware._parse_system_profiler_vram("  VRAM (Total): 0 MB\n"))
+
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="darwin"),
+            patch("gguf_run.hardware.platform.machine", return_value="x86_64"),
+            patch("gguf_run.hardware._detect_ram_macos", return_value=(16.0, 10.0)),
+            patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=None),
+            patch("gguf_run.hardware._detect_vram_rocm_smi", return_value=None),
+            patch("gguf_run.hardware._run_capture", return_value=sample),
+        ):
+            hw = detect_hardware(None)
+        self.assertEqual(hw.vram_source, "system_profiler")
+        self.assertEqual(hw.gpu_name, "AMD Radeon Pro 5500M")
+        self.assertAlmostEqual(hw.total_vram_gb, 4.0, places=2)
+        self.assertFalse(hw.unified_memory)
 
 
 if __name__ == "__main__":

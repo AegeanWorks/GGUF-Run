@@ -10,6 +10,23 @@ MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
 MIN_CONTEXT_TOKENS = 512
 _ALIAS_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
+_KV_CACHE_ALIASES = {"f16": "f16", "q8": "q8_0", "q8_0": "q8_0", "q4": "q4_0", "q4_0": "q4_0"}
+
+
+def parse_kv_cache_type(raw: str) -> Optional[str]:
+    """Normalize a KV cache type name: f16 (default), q8_0, q4_0 (q8/q4 accepted)."""
+    text = raw.strip().lower().replace("-", "_")
+    return _KV_CACHE_ALIASES.get(text)
+
+
+def normalize_kv_cache_type(raw: object, *, default: str = "f16") -> str:
+    """Validate a stored KV cache type; invalid values fall back to `default`."""
+    if isinstance(raw, str):
+        parsed = parse_kv_cache_type(raw)
+        if parsed is not None:
+            return parsed
+    return default
 
 
 def sanitize_text(text: str) -> str:

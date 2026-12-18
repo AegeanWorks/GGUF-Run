@@ -26,6 +26,7 @@ from gguf_run.validation import (
     MIN_CONTEXT_TOKENS,
     format_url_host,
     parse_host_port_input,
+    parse_kv_cache_type,
     to_int_strict,
     validate_alias,
 )
@@ -373,6 +374,7 @@ def _print_settings(cfg: AppConfig, config_path: Path, notice: Optional[str] = N
         f"  {bold('[7]')} Hugging Face metadata    : {_on_off(cfg.hf_lookup)}",
         f"  {bold('[8]')} Clear Hugging Face cache",
         f"  {bold('[9]')} OpenCode / T3 bridge     : {oc_display}",
+        f"  {bold('[10]')} KV cache type            : {cfg.kv_cache_type}",
         f"  {bold('[0]')} Back",
     ]
     for line in render_box("Settings", lines):
@@ -399,7 +401,7 @@ def run_settings_menu(
         _print_settings(current, eff_config_path, notice=notice)
         notice = None
         try:
-            choice = input("\nSelect setting (1-9, or Enter/0 to go back): ").strip().lower()
+            choice = input("\nSelect setting (1-10, or Enter/0 to go back): ").strip().lower()
         except EOFError:
             return current
 
@@ -595,5 +597,27 @@ def run_settings_menu(
                 msg = f"OpenCode / T3 link failed: {exc}"
             notice = msg
 
+        elif choice == "10":
+            try:
+                raw = input(
+                    f"  KV cache type f16|q8_0|q4_0 [current {current.kv_cache_type}]: "
+                ).strip()
+            except EOFError:
+                continue
+            if not raw:
+                notice = "Unchanged."
+                continue
+            parsed_kv = parse_kv_cache_type(raw)
+            if parsed_kv is None:
+                notice = f"Invalid KV cache type '{raw}' (use f16, q8_0 or q4_0)."
+                continue
+            candidate_cfg = replace(current, kv_cache_type=parsed_kv)
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Saved KV cache type: {candidate_cfg.kv_cache_type} (q8_0/q4_0 reduces KV memory).",
+            )
+
         else:
-            notice = f"Unknown option '{choice}'. Enter 0-9."
+            notice = f"Unknown option '{choice}'. Enter 0-10."

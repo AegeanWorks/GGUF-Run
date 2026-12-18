@@ -42,6 +42,7 @@ from gguf_run.validation import (
     format_url_host,
     is_loopback_host,
     parse_context_value,
+    parse_kv_cache_type,
     parse_port_value,
     sanitize_text,
     to_int_strict,
@@ -310,6 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", help="Bind host (default: 127.0.0.1).")
     parser.add_argument("--port", type=int, help="Bind port (default: 8080).")
     parser.add_argument("--alias", help="Served model alias (default: local-model).")
+    parser.add_argument(
+        "--kv-cache-type",
+        metavar="f16|q8_0|q4_0",
+        help="KV cache type passed to llama-server as --cache-type-k/-v (default: f16; q8_0 halves, q4_0 quarters KV memory).",
+    )
     parser.add_argument("--config", type=Path, help="Path to config JSON file.")
     parser.add_argument(
         "--list",
@@ -690,9 +696,22 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         args.host = validated_host
 
+    if args.kv_cache_type is not None:
+        parsed_kv = parse_kv_cache_type(args.kv_cache_type)
+        if parsed_kv is None:
+            print(
+                f"Error: Invalid --kv-cache-type '{args.kv_cache_type}'. "
+                "Why: supported KV cache types are f16, q8_0 and q4_0. "
+                "Fix: pass f16, q8_0 or q4_0.",
+                file=sys.stderr,
+            )
+            return 2
+        args.kv_cache_type = parsed_kv
+
     cfg = load_config(path=args.config)
     host = args.host or cfg.default_host
     port = args.port if args.port is not None else cfg.default_port
+    kv_cache_type = args.kv_cache_type or cfg.kv_cache_type
     if not (1 <= port <= 65535):
         print(
             f"Error: Invalid --port '{port}'. "
@@ -871,6 +890,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 ("--json", args.as_json),
                 ("--opencode-config", args.opencode_config is not None),
                 ("--no-reload", args.no_reload),
+                ("--kv-cache-type", args.kv_cache_type is not None),
             )
             if flag
         )
@@ -991,7 +1011,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.list or args.model is not None:
         models = _scan_models(dirs, show_progress=False)
-        rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+        rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
 
     if args.list:
         if args.as_json:
@@ -1006,6 +1026,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 },
                 "llama_server": str(llama_path) if llama_path else None,
                 "ctx": ctx,
+                "kv_cache_type": kv_cache_type,
                 "models": [
                     {
                         "name": m.display_name,
@@ -1045,7 +1066,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx, kv_cache_type=kv_cache_type)
     elif interactive_mode:
         menu_notice: Optional[str] = None
         while selected_meta is None:
@@ -1105,6 +1126,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 host = args.host or cfg.default_host
                 port = args.port if args.port is not None else cfg.default_port
                 alias = args.alias or cfg.alias
+                kv_cache_type = args.kv_cache_type or cfg.kv_cache_type
                 if args.ctx is None:
                     ctx = cfg.default_ctx
                 hf_enabled = cfg.hf_lookup and not args.no_hf
@@ -1125,6 +1147,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 host = args.host or cfg.default_host
                 port = args.port if args.port is not None else cfg.default_port
                 alias = args.alias or cfg.alias
+                kv_cache_type = args.kv_cache_type or cfg.kv_cache_type
                 if args.ctx is None:
                     ctx = cfg.default_ctx
                 hf_enabled = cfg.hf_lookup and not args.no_hf
@@ -1140,7 +1163,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     from gguf_run.gguf_meta import read_gguf_metadata
 
                     selected_meta = read_gguf_metadata(Path(cfg.last_model).resolve())
-                    selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+                    selected_fit = estimate_fit(selected_meta, hw, context_length=ctx, kv_cache_type=kv_cache_type)
                     break
                 menu_notice = "No previous model found yet. Choose [1] to pick a model."
                 continue
@@ -1148,7 +1171,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             # action == "launch": enter model picker (with 'm'/'0' to return to Main Menu)
             if not rows:
                 models = _scan_models(dirs, show_progress=True)
-                rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
 
             picker_notice: Optional[str] = None
             filter_query = ""
@@ -1167,7 +1190,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     cfg = _prompt_models_dirs(cfg, args.config)
                     dirs = [Path(d) for d in cfg.models_dirs]
                     models = _scan_models(dirs, show_progress=True)
-                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
                     if not rows:
                         menu_notice = "No .gguf files found in selected folder."
                         break
@@ -1225,7 +1248,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     llama_path = find_llama_server(args.llama_server or cfg.llama_server_path)
                     hw = detect_hardware(llama_path)
                     models = _scan_models(dirs, show_progress=True)
-                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
                     continue
                 if choice.lower() in ("b", "browse"):
                     picked = _pick_folder_dialog()
@@ -1234,7 +1257,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                         dirs = [Path(d) for d in cfg.models_dirs]
                         filter_query = ""
                         models = _scan_models(dirs, show_progress=True)
-                        rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                        rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
                     else:
                         picker_notice = "No folder selected."
                     continue
@@ -1243,7 +1266,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     dirs = [Path(d) for d in cfg.models_dirs]
                     filter_query = ""
                     models = _scan_models(dirs, show_progress=True)
-                    rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+                    rows = [(m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=kv_cache_type)) for m in models]
                     continue
                 if not choice:
                     if default_idx is not None:
@@ -1258,7 +1281,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     picker_notice = f"Unknown selection '{choice}'. Try 1-{len(visible_rows)}, '/query', or 'm' for Main Menu."
                     continue
 
-                selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+                selected_fit = estimate_fit(selected_meta, hw, context_length=ctx, kv_cache_type=kv_cache_type)
                 max_hint = (
                     f", max fit {format_ctx(selected_fit.max_fit_context)}"
                     if selected_fit.max_fit_context
@@ -1274,7 +1297,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     parsed = parse_context_value(ctx_raw)
                     if parsed is not None:
                         ctx = parsed
-                        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx)
+                        selected_fit = estimate_fit(selected_meta, hw, context_length=ctx, kv_cache_type=kv_cache_type)
                     else:
                         print(f"  Ignoring invalid context '{ctx_raw}'; keeping {ctx}.")
                 break
@@ -1329,6 +1352,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             alias=alias,
             wait_ready_seconds=0.0 if args.no_wait else 45.0,
             flash_attn=args.flash_attn,
+            kv_cache_type=kv_cache_type,
             extra_args=tuple(args.server_args or ()),
         )
     except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
@@ -1342,6 +1366,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         default_port=port,
         default_host=host,
         alias=alias,
+        kv_cache_type=kv_cache_type,
         last_model=str(selected_meta.path),
     )
     try:
@@ -1365,6 +1390,11 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         else:
             print(f"Warning: client sync skipped: {msg}", file=sys.stderr)
 
+    if handle.models and alias not in handle.models:
+        print(
+            f"Warning: /v1/models lists {', '.join(handle.models)} but the requested alias is '{alias}'.",
+            file=sys.stderr,
+        )
     status_tag = green("Ready!") if handle.ready else "Started (still loading model)!"
     print(f"\n{status_tag}")
     print(f"  OpenAI API : http://{format_url_host(handle.host)}:{handle.port}/v1  (model: {handle.alias})")

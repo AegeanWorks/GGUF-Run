@@ -10,8 +10,22 @@ from gguf_run.hardware import HardwareInfo
 
 # Runtime compute-graph & CUDA/Vulkan context overhead in GB
 BASE_RUNTIME_OVERHEAD_GB = 0.5
-# Default KV cache element size (FP16 = 2 bytes; Q8_0 = 1 byte)
+# Default KV cache element size: FP16 = 2 bytes per element.
 DEFAULT_KV_BYTES_PER_ELEM = 2.0
+# Element sizes after the chosen KV cache type (llama.cpp block sizes):
+# f16 = 2 B, q8_0 = 34 B / 32 elements, q4_0 = 18 B / 32 elements. Weight
+# quantization (e.g. Q4_K_M in the filename) does NOT change the KV cache type;
+# llama-server keeps KV in f16 unless --cache-type-k/-v is passed.
+KV_BYTES_PER_ELEM_BY_TYPE = {
+    "f16": 2.0,
+    "q8_0": 34.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+}
+
+
+def kv_bytes_per_elem_for(kv_cache_type: str) -> float:
+    """Bytes per KV cache element for f16, q8_0 or q4_0 (unknown -> f16)."""
+    return KV_BYTES_PER_ELEM_BY_TYPE.get(kv_cache_type, DEFAULT_KV_BYTES_PER_ELEM)
 
 
 @dataclass(frozen=True)
@@ -32,14 +46,19 @@ class FitEstimate:
 def estimate_kv_cache_gb(
     meta: GgufMetadata,
     context_length: int,
-    kv_bytes_per_elem: float = DEFAULT_KV_BYTES_PER_ELEM,
+    kv_bytes_per_elem: Optional[float] = None,
+    kv_cache_type: str = "f16",
 ) -> tuple[float, bool]:
     """Estimate KV cache footprint in GB.
 
     Formula (matching llama.cpp / ggufit / llmfit):
       bytes = n_layers * n_kv_heads * (head_dim_k + head_dim_v) * effective_ctx * kv_bytes_per_elem
-    Falls back to a conservative heuristic when header metadata is absent.
+    `kv_bytes_per_elem` overrides the per-element size; otherwise it comes from
+    `kv_cache_type` (f16, q8_0, q4_0). Falls back to a conservative heuristic
+    when header metadata is absent.
     """
+    if kv_bytes_per_elem is None:
+        kv_bytes_per_elem = kv_bytes_per_elem_for(kv_cache_type)
     ctx = max(512, context_length)
     n_layers = meta.block_count
     n_kv_heads = meta.head_count_kv or meta.head_count
@@ -59,16 +78,21 @@ def estimate_kv_cache_gb(
 def _max_context_for_budget(
     meta: GgufMetadata,
     budget_gb: float,
-    kv_bytes_per_elem: float = DEFAULT_KV_BYTES_PER_ELEM,
+    kv_bytes_per_elem: Optional[float] = None,
+    kv_cache_type: str = "f16",
 ) -> Optional[int]:
     """Compute the largest power-of-two/standard context that fits in budget_gb."""
+    if kv_bytes_per_elem is None:
+        kv_bytes_per_elem = kv_bytes_per_elem_for(kv_cache_type)
     available_for_kv = budget_gb - meta.file_size_gb - BASE_RUNTIME_OVERHEAD_GB
     if available_for_kv <= 0.0:
         return None
     probe_ctx = 1024
     if meta.sliding_window and meta.sliding_window > 0:
         probe_ctx = min(probe_ctx, meta.sliding_window)
-    kv_probe, _ = estimate_kv_cache_gb(meta, probe_ctx, kv_bytes_per_elem=kv_bytes_per_elem)
+    kv_probe, _ = estimate_kv_cache_gb(
+        meta, probe_ctx, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type
+    )
     if kv_probe <= 0.0:
         return meta.context_length
     raw_tokens = int((available_for_kv / kv_probe) * probe_ctx)
@@ -84,11 +108,16 @@ def estimate_fit(
     meta: GgufMetadata,
     hw: HardwareInfo,
     context_length: int = 16384,
-    kv_bytes_per_elem: float = DEFAULT_KV_BYTES_PER_ELEM,
+    kv_bytes_per_elem: Optional[float] = None,
+    kv_cache_type: str = "f16",
 ) -> FitEstimate:
     """Evaluate whether a GGUF model fits on the detected hardware at context_length."""
+    if kv_bytes_per_elem is None:
+        kv_bytes_per_elem = kv_bytes_per_elem_for(kv_cache_type)
     weights_gb = round(meta.file_size_gb, 2)
-    kv_raw, exact_kv = estimate_kv_cache_gb(meta, context_length, kv_bytes_per_elem=kv_bytes_per_elem)
+    kv_raw, exact_kv = estimate_kv_cache_gb(
+        meta, context_length, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type
+    )
     kv_gb = round(kv_raw, 2)
     overhead_gb = BASE_RUNTIME_OVERHEAD_GB
     total_gb = round(weights_gb + kv_gb + overhead_gb, 2)
@@ -96,7 +125,7 @@ def estimate_fit(
     full_offload = 99 if meta.block_count is None else meta.block_count + 1
 
     if hw.free_vram_gb >= total_gb and hw.total_vram_gb > 0:
-        max_ctx = _max_context_for_budget(meta, hw.free_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
+        max_ctx = _max_context_for_budget(meta, hw.free_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -110,7 +139,7 @@ def estimate_fit(
         )
 
     if hw.total_vram_gb >= total_gb and hw.total_vram_gb > 0:
-        max_ctx = _max_context_for_budget(meta, hw.total_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
+        max_ctx = _max_context_for_budget(meta, hw.total_vram_gb, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,
@@ -126,7 +155,7 @@ def estimate_fit(
     # Partial GPU offload + RAM spill (non-unified GPU with meaningful free VRAM)
     combined_free = hw.free_vram_gb + hw.free_ram_gb
     if not hw.unified_memory and hw.free_vram_gb >= 1.5 and combined_free >= total_gb and weights_gb > 0:
-        max_ctx = _max_context_for_budget(meta, combined_free, kv_bytes_per_elem=kv_bytes_per_elem)
+        max_ctx = _max_context_for_budget(meta, combined_free, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type)
         if meta.block_count is None:
             # Without header layer counts there is no safe partial-offload
             # number to emit; report the CPU/RAM verdict instead of a
@@ -158,7 +187,7 @@ def estimate_fit(
         )
 
     if hw.free_ram_gb >= total_gb:
-        max_ctx = _max_context_for_budget(meta, hw.free_ram_gb, kv_bytes_per_elem=kv_bytes_per_elem)
+        max_ctx = _max_context_for_budget(meta, hw.free_ram_gb, kv_bytes_per_elem=kv_bytes_per_elem, kv_cache_type=kv_cache_type)
         return FitEstimate(
             weights_gb=weights_gb,
             kv_cache_gb=kv_gb,

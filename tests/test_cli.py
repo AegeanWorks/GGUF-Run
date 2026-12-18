@@ -694,6 +694,72 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("API key is passed via --server-arg", stderr.getvalue())
 
+    def test_cli_kv_cache_type_validation_list_json_and_launch(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = main(["--config", str(cfg_path), "--status", "--kv-cache-type", "fp32"])
+        self.assertEqual(code, 2)
+        self.assertIn("Invalid --kv-cache-type", stderr.getvalue())
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code_gui = main(["--config", str(cfg_path), "--gui", "--kv-cache-type", "q8_0"])
+        self.assertEqual(code_gui, 2)
+        self.assertIn("--kv-cache-type", stderr.getvalue())
+
+        out = io.StringIO()
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=None),
+            patch("gguf_run.cli.detect_hardware", return_value=HardwareInfo(32.0, 24.0, 12.0, 10.0)),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code_list = main([
+                "--config", str(cfg_path), "--models-dir", str(self.tmp_dir),
+                "--list", "--json", "--no-hf", "--kv-cache-type", "q8",
+            ])
+        self.assertEqual(code_list, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["kv_cache_type"], "q8_0")
+
+        code_launch, _stdout, _stderr, info = self._run_launch(
+            ready=True, extra=["--kv-cache-type", "q4_0"]
+        )
+        self.assertEqual(code_launch, 0)
+        self.assertEqual(info["start_kwargs"]["kv_cache_type"], "q4_0")
+        saved = load_config(path=info["cfg_path"])
+        self.assertEqual(saved.kv_cache_type, "q4_0")
+
+    def test_cli_launch_warns_when_models_probe_misses_alias(self) -> None:
+        model_file, cfg_path, fake_hw, fake_fit = self._launch_fixture()
+        handle = ServerHandle(
+            pid=12, model_path=str(model_file), model_name="Tiny", host="127.0.0.1",
+            port=8080, ctx=4096, gpu_layers=10, alias="mymodel",
+            log_path=str(self.tmp_dir / "s.log"), ready=True,
+            models=("other-model",),
+        )
+        stderr = io.StringIO()
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            patch("gguf_run.cli.estimate_fit", return_value=fake_fit),
+            patch("gguf_run.cli.resolve_model_choice", return_value=read_gguf_metadata(model_file)),
+            patch("gguf_run.cli.stop_server"),
+            patch("gguf_run.cli.start_server", return_value=handle),
+            patch("gguf_run.cli.sync_opencode_config", return_value=(True, "ok")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main([
+                "--config", str(cfg_path), "--models-dir", str(self.tmp_dir),
+                "--model", "tiny", "--alias", "mymodel", "--no-hf",
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn("/v1/models lists other-model", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

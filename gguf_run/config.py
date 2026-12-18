@@ -12,18 +12,23 @@ import shutil
 import sys
 import tempfile
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from gguf_run.validation import (
     MAX_CONTEXT_TOKENS,
     MIN_CONTEXT_TOKENS,
     normalize_bind_host,
+    normalize_kv_cache_type,
     validate_alias,
 )
 
 CONFIG_FORMAT_VERSION = 1
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
 _GEOMETRY_RE = re.compile(r"^\d+x\d+(?:[+-]\d+[+-]\d+)?$")
+# Maps a stored format_version to a migration producing the next version's
+# dict. Empty while version 1 is the only released format; bumping
+# CONFIG_FORMAT_VERSION requires adding the step here.
+_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
 
 class ConfigVersionError(OSError):
@@ -107,6 +112,7 @@ class AppConfig:
     setup_complete: bool = False
     extra_server_args: tuple[str, ...] = field(default_factory=tuple)
     flash_attn: bool = False
+    kv_cache_type: str = "f16"
     window_geometry: Optional[str] = None
     # Unknown keys written by other tools are preserved across load/save.
     _extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
@@ -147,6 +153,7 @@ class AppConfig:
         hf_lookup = raw.get("hf_lookup")
         setup_done = raw.get("setup_complete")
         flash_attn = raw.get("flash_attn")
+        kv_cache_type = normalize_kv_cache_type(raw.get("kv_cache_type"))
         extra_raw = raw.get("extra_server_args")
         extra_args: list[str] = []
         if isinstance(extra_raw, list):
@@ -169,6 +176,7 @@ class AppConfig:
             "setup_complete",
             "extra_server_args",
             "flash_attn",
+            "kv_cache_type",
             "window_geometry",
         }
         extra = {key: copy.deepcopy(value) for key, value in raw.items() if key not in known}
@@ -186,6 +194,7 @@ class AppConfig:
             setup_complete=setup_done if isinstance(setup_done, bool) else bool(dirs),
             extra_server_args=tuple(extra_args),
             flash_attn=flash_attn if isinstance(flash_attn, bool) else False,
+            kv_cache_type=kv_cache_type,
             window_geometry=geom if isinstance(geom, str) and _GEOMETRY_RE.match(geom) else None,
             _extra=extra,
         )
@@ -258,21 +267,43 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
             "Fix: rerun setup/settings; the old file is kept for recovery."
         )
         return AppConfig()
-    if "format_version" in raw:
-        version = raw.get("format_version")
-        if (
-            not isinstance(version, int)
-            or isinstance(version, bool)
-            or version < 1
-            or version > CONFIG_FORMAT_VERSION
-        ):
-            _warn(
-                f"config {target} has unsupported format_version {version!r} (this build supports "
-                f"{CONFIG_FORMAT_VERSION}). Why: the file was written by a newer gguf-run or is malformed. "
-                "Fix: upgrade gguf-run or fix/remove the file; it was left untouched."
-            )
-            return AppConfig()
-    return AppConfig.from_dict(raw)
+    version = raw.get("format_version", 1)
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version < 1
+        or version > CONFIG_FORMAT_VERSION
+    ):
+        _warn(
+            f"config {target} has unsupported format_version {raw.get('format_version')!r} (this build supports "
+            f"{CONFIG_FORMAT_VERSION}). Why: the file was written by a newer gguf-run or is malformed. "
+            "Fix: upgrade gguf-run or fix/remove the file; it was left untouched."
+        )
+        return AppConfig()
+    migrated = _migrate_config(raw, version)
+    if migrated is None:
+        _warn(
+            f"config {target} has format_version {version} but no migration path to "
+            f"{CONFIG_FORMAT_VERSION} is available. Why: this build is missing an upgrade step. "
+            "Fix: re-save settings with the current gguf-run; the file was left untouched."
+        )
+        return AppConfig()
+    return AppConfig.from_dict(migrated)
+
+
+def _migrate_config(
+    raw: dict[str, Any], from_version: int
+) -> Optional[dict[str, Any]]:
+    """Apply registered migration steps from `from_version` to the current format."""
+    current = raw
+    version = from_version
+    while version < CONFIG_FORMAT_VERSION:
+        step = _MIGRATIONS.get(version)
+        if step is None:
+            return None
+        current = step(copy.deepcopy(current))
+        version += 1
+    return current
 
 
 def _existing_format_version(target: Path) -> Optional[int]:

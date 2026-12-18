@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 
 from gguf_run.config import default_config_dir, write_json_atomic
-from gguf_run.validation import sanitize_text
+from gguf_run.validation import parse_kv_cache_type, sanitize_text
 
 RESERVED_SERVER_FLAGS = frozenset(
     {
@@ -37,6 +37,10 @@ RESERVED_SERVER_FLAGS = frozenset(
         "-p",
         "--flash-attn",
         "-fa",
+        "--cache-type-k",
+        "--cache-type-v",
+        "-ctk",
+        "-ctv",
     }
 )
 
@@ -64,6 +68,8 @@ class ServerHandle:
     alias: str
     log_path: str
     ready: bool = True
+    kv_cache_type: str = "f16"
+    models: tuple[str, ...] = ()
 
 
 def default_state_path() -> Path:
@@ -139,6 +145,37 @@ def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]
         return False, f"http {code}"
     except (urllib.error.URLError, TimeoutError, OSError):
         return False, "unreachable"
+
+
+MAX_MODELS_RESPONSE_BYTES = 1024 * 1024
+
+
+def list_server_models(host: str, port: int, timeout: float = 1.0) -> tuple[str, ...]:
+    """Best-effort GET /v1/models returning served model ids; empty on any failure."""
+    url = f"http://{_url_host(host)}:{port}/v1/models"
+    req = urllib.request.Request(url, method="GET")
+    opener = _no_proxy_opener()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_MODELS_RESPONSE_BYTES + 1)
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError):
+        return ()
+    if len(raw) > MAX_MODELS_RESPONSE_BYTES:
+        return ()
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return ()
+    if not isinstance(data, dict):
+        return ()
+    entries = data.get("data")
+    if not isinstance(entries, list):
+        return ()
+    ids: list[str] = []
+    for item in entries:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+            ids.append(sanitize_text(item["id"].strip()))
+    return tuple(ids)
 
 
 def _load_state(state_path: Path) -> Optional[dict[str, Any]]:
@@ -400,6 +437,7 @@ def get_server_status(
         "ctx": state.get("ctx") if state else None,
         "gpu_layers": state.get("gpu_layers") if state else None,
         "alias": state.get("alias") if state else None,
+        "kv_cache_type": state.get("kv_cache_type") if state else None,
         "log_path": state.get("log_path") if state else None,
     }
 
@@ -456,9 +494,18 @@ def start_server(
     state_path: Optional[Path] = None,
     wait_ready_seconds: float = 45.0,
     flash_attn: bool = False,
+    kv_cache_type: str = "f16",
     extra_args: tuple[str, ...] = (),
 ) -> ServerHandle:
     """Launch llama-server detached and wait for /health readiness."""
+    parsed_kv = parse_kv_cache_type(kv_cache_type)
+    if parsed_kv is None:
+        raise ValueError(
+            f"Invalid kv_cache_type {kv_cache_type!r}. "
+            "Why: supported KV cache types are f16, q8_0 and q4_0. "
+            "Fix: pass f16, q8_0 or q4_0."
+        )
+    kv_cache_type = parsed_kv
     if not llama_server_path.is_file():
         raise FileNotFoundError(
             f"llama-server binary not found at {llama_server_path}. "
@@ -502,6 +549,8 @@ def start_server(
     ]
     if flash_attn:
         argv.extend(["--flash-attn", "on"])
+    if kv_cache_type != "f16":
+        argv.extend(["--cache-type-k", kv_cache_type, "--cache-type-v", kv_cache_type])
     if extra_args:
         conflicting = find_reserved_extra_arg(extra_args)
         if conflicting is not None:
@@ -540,6 +589,7 @@ def start_server(
         "ctx": ctx,
         "gpu_layers": gpu_layers,
         "alias": alias,
+        "kv_cache_type": kv_cache_type,
         "log_path": str(eff_log),
     }
     try:
@@ -583,6 +633,11 @@ def start_server(
                     f"Fix: inspect log at {eff_log}.\n{tail}"
                 )
 
+    models: tuple[str, ...] = ()
+    if ready:
+        # Best-effort OpenAI API check: /health means the server process is
+        # up, /v1/models confirms the model is actually served.
+        models = list_server_models(host, port, timeout=1.0)
     return ServerHandle(
         pid=proc.pid,
         model_path=str(model_path),
@@ -594,4 +649,6 @@ def start_server(
         alias=alias,
         log_path=str(eff_log),
         ready=ready,
+        kv_cache_type=kv_cache_type,
+        models=models,
     )

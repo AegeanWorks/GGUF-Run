@@ -6,6 +6,8 @@ import unittest
 
 from gguf_run.validation import (
     format_url_host,
+    normalize_kv_cache_type,
+    parse_kv_cache_type,
     sanitize_text,
     is_loopback_host,
     normalize_bind_host,
@@ -75,6 +77,19 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(sanitize_text("evil\x1b]52;c;x\x07name"), "evil?]52;c;x?name")
         self.assertEqual(sanitize_text("a\x00b\x9fc"), "a?b?c")
         self.assertEqual(sanitize_text("plain unicode \u00e9"), "plain unicode \u00e9")
+
+    def test_kv_cache_type_aliases_and_defaults(self) -> None:
+        self.assertEqual(parse_kv_cache_type("f16"), "f16")
+        self.assertEqual(parse_kv_cache_type(" Q8_0 "), "q8_0")
+        self.assertEqual(parse_kv_cache_type("q8"), "q8_0")
+        self.assertEqual(parse_kv_cache_type("Q4-0"), "q4_0")
+        self.assertEqual(parse_kv_cache_type("q4"), "q4_0")
+        self.assertIsNone(parse_kv_cache_type("fp32"))
+        self.assertIsNone(parse_kv_cache_type(""))
+        self.assertEqual(normalize_kv_cache_type("q8"), "q8_0")
+        self.assertEqual(normalize_kv_cache_type(None), "f16")
+        self.assertEqual(normalize_kv_cache_type(3), "f16")
+        self.assertEqual(normalize_kv_cache_type("bogus"), "f16")
 
     def test_parse_host_port_input_matrix(self) -> None:
         host, port, err = parse_host_port_input("", current_host="127.0.0.1", current_port=8080)

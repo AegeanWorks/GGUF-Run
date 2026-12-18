@@ -542,6 +542,97 @@ class TestServerLifecycle(unittest.TestCase):
             self.assertFalse(server_module._terminate_pid(4321))
         self.assertFalse(server_module._terminate_pid(0))
 
+    def test_start_server_kv_cache_type_flags_and_models_probe(self) -> None:
+        exe = self.tmp_dir / "llama-server.exe"
+        model = self.tmp_dir / "model.gguf"
+        exe.write_bytes(b"exe")
+        model.write_bytes(b"GGUF")
+        state_path = self.tmp_dir / "server.json"
+        log_path = self.tmp_dir / "server.log"
+        fake_proc = MagicMock(pid=5151)
+        fake_proc.poll.return_value = None
+        with (
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+            patch("gguf_run.server.subprocess.Popen", return_value=fake_proc) as mock_popen,
+            patch("gguf_run.server.check_health", return_value=(True, "ok")),
+            patch("gguf_run.server.list_server_models", return_value=("demo",)) as mock_models,
+        ):
+            handle = start_server(
+                exe, model, "Demo", ctx=4096, gpu_layers=10, host="127.0.0.1",
+                port=8123, alias="demo", wait_ready_seconds=0.2,
+                kv_cache_type="q8_0", state_path=state_path, log_path=log_path,
+            )
+        argv = mock_popen.call_args.args[0]
+        idx = argv.index("--cache-type-k")
+        self.assertEqual(argv[idx : idx + 4], ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"])
+        self.assertTrue(handle.ready)
+        self.assertEqual(handle.kv_cache_type, "q8_0")
+        self.assertEqual(handle.models, ("demo",))
+        mock_models.assert_called_once_with("127.0.0.1", 8123, timeout=1.0)
+        payload = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["kv_cache_type"], "q8_0")
+
+        # f16 is the llama-server default: no cache-type flags are added.
+        fake_proc2 = MagicMock(pid=5152)
+        fake_proc2.poll.return_value = None
+        with (
+            patch("gguf_run.server.is_port_in_use", return_value=False),
+            patch("gguf_run.server.subprocess.Popen", return_value=fake_proc2) as mock_popen2,
+        ):
+            handle_f16 = start_server(
+                exe, model, "Demo", wait_ready_seconds=0.0,
+                state_path=state_path, log_path=log_path,
+            )
+        self.assertNotIn("--cache-type-k", mock_popen2.call_args.args[0])
+        self.assertEqual(handle_f16.kv_cache_type, "f16")
+        self.assertEqual(handle_f16.models, ())
+
+        with self.assertRaisesRegex(ValueError, "kv_cache_type"):
+            start_server(
+                exe, model, "Demo", wait_ready_seconds=0.0, kv_cache_type="fp32",
+                state_path=state_path, log_path=log_path,
+            )
+        self.assertEqual(find_reserved_extra_arg(["--cache-type-k", "q8_0"]), "--cache-type-k")
+        self.assertEqual(find_reserved_extra_arg(["-ctv", "q4_0"]), "-ctv")
+
+    def test_list_server_models_parses_and_degrades(self) -> None:
+        class _Resp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self, _size: int = -1) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return None
+
+        opener = MagicMock()
+        opener.open.return_value = _Resp(
+            b'{"data": [{"id": "demo"}, {"id": "evil\\u001b]0;x\\u0007"}, {"x": 1}, "bad"]}'
+        )
+        with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+            models = server_module.list_server_models("::1", 8080)
+        self.assertEqual(models, ("demo", "evil?]0;x?"))
+        self.assertEqual(opener.open.call_args.args[0].full_url, "http://[::1]:8080/v1/models")
+
+        for payload in (b"not json", b"[]", b'{"data": "nope"}', b'{"data": []}'):
+            opener = MagicMock()
+            opener.open.return_value = _Resp(payload)
+            with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+                self.assertEqual(server_module.list_server_models("127.0.0.1", 8080), ())
+        opener = MagicMock()
+        opener.open.side_effect = urllib.error.URLError("down")
+        with patch("gguf_run.server._no_proxy_opener", return_value=opener):
+            self.assertEqual(server_module.list_server_models("127.0.0.1", 8080), ())
+        with (
+            patch("gguf_run.server.MAX_MODELS_RESPONSE_BYTES", 4),
+            patch("gguf_run.server._no_proxy_opener", return_value=MagicMock(open=MagicMock(return_value=_Resp(b"12345")))),
+        ):
+            self.assertEqual(server_module.list_server_models("127.0.0.1", 8080), ())
+
 
 if __name__ == "__main__":
     unittest.main()

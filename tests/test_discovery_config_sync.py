@@ -928,6 +928,42 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("too large", msg)
 
+    def test_kv_cache_type_roundtrip_and_migration_hook(self) -> None:
+        import contextlib
+        import io
+
+        from gguf_run import config as config_module
+
+        cfg_path = self.tmp_dir / "kv_cfg.json"
+        save_config(AppConfig(alias="kv", kv_cache_type="q8_0"), path=cfg_path)
+        self.assertEqual(load_config(path=cfg_path).kv_cache_type, "q8_0")
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["kv_cache_type"], "q8_0")
+        raw["kv_cache_type"] = "bogus"
+        cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertEqual(load_config(path=cfg_path).kv_cache_type, "f16")
+
+        # A future format bump must migrate older files step by step; a missing
+        # migration refuses the file without touching it.
+        v1_path = self.tmp_dir / "v1.json"
+        v1_path.write_text(json.dumps({"format_version": 1, "alias": "old"}), encoding="utf-8")
+        with (
+            patch.object(config_module, "CONFIG_FORMAT_VERSION", 2),
+            patch.dict(config_module._MIGRATIONS, {1: lambda d: {**d, "alias": str(d.get("alias", "")) + "-v2"}}, clear=False),
+        ):
+            migrated = load_config(path=v1_path)
+        self.assertEqual(migrated.alias, "old-v2")
+        with (
+            patch.object(config_module, "CONFIG_FORMAT_VERSION", 2),
+            patch.dict(config_module._MIGRATIONS, {}, clear=True),
+        ):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                refused = load_config(path=v1_path)
+        self.assertEqual(refused, AppConfig())
+        self.assertIn("no migration path", stderr.getvalue())
+        self.assertEqual(json.loads(v1_path.read_text(encoding="utf-8"))["alias"], "old")
+
 
 if __name__ == "__main__":
     unittest.main()

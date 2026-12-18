@@ -47,6 +47,7 @@ from gguf_run.validation import (
     format_url_host,
     normalize_bind_host,
     parse_context_value,
+    parse_kv_cache_type,
     parse_port_value,
     to_int_strict,
     validate_alias,
@@ -1094,7 +1095,10 @@ def launch_gui(
         hw: HardwareInfo = state["hw"]
         models: list[GgufMetadata] = state["models"]
         if state["hw_ready"]:
-            rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
+            rows = [
+                (m, estimate_fit(m, hw, context_length=ctx, kv_cache_type=state["cfg"].kv_cache_type))
+                for m in models
+            ]
         else:
             rows = [(m, _pending_fit(m)) for m in models]
         state["rows"] = rows
@@ -1750,7 +1754,9 @@ def launch_gui(
         ctx_var.set(format_ctx_short(ctx))
         fit = state["fit_by_path"].get(str(meta.path))
         if fit is None:
-            fit = estimate_fit(meta, state["hw"], context_length=ctx)
+            fit = estimate_fit(
+                meta, state["hw"], context_length=ctx, kv_cache_type=c.kv_cache_type
+            )
         ngl = fit.recommended_gpu_layers if gpu_override is None else gpu_override
         use_fa = bool(flash_var.get())
         extra_args = tuple(c.extra_server_args)
@@ -1773,6 +1779,7 @@ def launch_gui(
                     port=c.default_port,
                     alias=c.alias,
                     flash_attn=use_fa,
+                    kv_cache_type=c.kv_cache_type,
                     wait_ready_seconds=45.0,
                     extra_args=extra_args,
                 )
@@ -2436,6 +2443,7 @@ def launch_gui(
                 port_var.get(),
                 alias_var.get(),
                 extra_var.get(),
+                kv_var.get(),
                 bool(oc_var.get()),
                 bool(hf_var.get()),
             )
@@ -2484,6 +2492,7 @@ def launch_gui(
         )
         oc_var = tk.BooleanVar(value=c.sync_opencode)
         hf_var = tk.BooleanVar(value=c.hf_lookup)
+        kv_var = tk.StringVar(value=c.kv_cache_type)
         initial_values.append(_settings_snapshot())
 
         def _row(label: str, var: tk.StringVar, browse_cmd: Any = None) -> None:
@@ -2512,6 +2521,7 @@ def launch_gui(
         _row("Bind host", host_var)
         _row("Bind port", port_var)
         _row("Model alias", alias_var)
+        _row("KV cache (f16/q8_0/q4_0)", kv_var)
         _row("Extra server args", extra_var)
         tk.Label(
             fields_frame,
@@ -2584,6 +2594,15 @@ def launch_gui(
                     parent=win,
                 )
                 return None
+            kv_text = kv_var.get().strip() or "f16"
+            kv_value = parse_kv_cache_type(kv_text)
+            if kv_value is None:
+                messagebox.showerror(
+                    "Invalid KV Cache",
+                    "KV cache type must be f16, q8_0 or q4_0 (q8_0/q4_0 reduce KV memory).",
+                    parent=win,
+                )
+                return None
             dirs_list: list[str] = []
             for raw_dir in dirs_var.get().split(";"):
                 cleaned = raw_dir.strip().strip('"')
@@ -2621,6 +2640,7 @@ def launch_gui(
                 alias=alias_value,
                 sync_opencode=bool(oc_var.get()),
                 hf_lookup=bool(hf_var.get()),
+                kv_cache_type=kv_value,
                 setup_complete=bool(dirs_list),
                 extra_server_args=tuple(extra_parts),
             )
@@ -2639,6 +2659,7 @@ def launch_gui(
             ctx_hint_label.configure(text="")
             if initial_values:
                 initial_values[0] = _settings_snapshot()
+            _recompute_fits()
             return new_cfg
 
         def _link_from_settings() -> None:

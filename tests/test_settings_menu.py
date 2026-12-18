@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -553,6 +554,37 @@ class TestSettingsMenu(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(prompt_main_menu_action(AppConfig(), status, opencode_status=oc), "quit")
+
+    def test_settings_menu_kv_cache_type_option(self) -> None:
+        cfg_path = self.tmp_dir / "kv_menu.json"
+        out = io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["10", "bogus", "10", "q8", "0"]),
+            patch(
+                "gguf_run.settings_menu.get_opencode_integration_status",
+                return_value={"installed": False, "status": "missing_file"},
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            updated = run_settings_menu(AppConfig(), config_path=cfg_path, parse_ctx_fn=parse_context_value)
+        self.assertEqual(updated.kv_cache_type, "q8_0")
+        self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8"))["kv_cache_type"], "q8_0")
+        text = out.getvalue()
+        self.assertIn("Invalid KV cache type 'bogus'", text)
+        self.assertIn("Saved KV cache type: q8_0", text)
+
+        # Empty input keeps the value and shows Unchanged.
+        with (
+            patch("builtins.input", side_effect=["10", "", "0"]),
+            patch(
+                "gguf_run.settings_menu.get_opencode_integration_status",
+                return_value={"installed": False, "status": "missing_file"},
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as out2,
+        ):
+            same = run_settings_menu(updated, config_path=cfg_path, parse_ctx_fn=parse_context_value)
+        self.assertEqual(same.kv_cache_type, "q8_0")
+        self.assertIn("Unchanged.", out2.getvalue())
 
 
 if __name__ == "__main__":
