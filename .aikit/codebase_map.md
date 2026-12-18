@@ -8,9 +8,9 @@
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `26`
 - **Total Classes**: `22`
-- **Total Top-Level Functions**: `141`
-- **Total Class Methods**: `84`
-- **Total Source Lines**: `8567`
+- **Total Top-Level Functions**: `147`
+- **Total Class Methods**: `94`
+- **Total Source Lines**: `9142`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`26` module(s))
@@ -177,18 +177,22 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2468` lines
+**Size**: `2804` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
   - Method `.__init__()`
   - Method `.post(fn)`
-  - Method `.drain(call)`
+  - Method `.drain(call, max_callbacks)`
 - `class ModelRow`
 
 **Functions:**
 - `def format_ctx_short(tokens)`
 - `def parse_ctx_text(raw)`
+- `def merge_models_dirs(existing, new_dir)` - *Append a folder to the configured list, preserving order and deduplicating.*
+- `def normalize_bind_host(raw)` - *Validate a bind host from a Settings entry; returns the stored value.*
+- `def clamp_geometry(geometry, screen_w, screen_h)` - *Keep a restored window geometry on screen (clamp size, pull off-screen origins).*
+- `def resolve_download_dirs(existing, dest)` - *Add a download destination to the configured model folders if missing.*
 - `def resolve_ctx_text(raw, default_ctx)`
 - `def parse_gpu_layers_text(raw)`
 - `def parse_extra_args_text(raw)`
@@ -269,12 +273,13 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `476` lines
+**Size**: `500` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
 
 **Functions:**
+- `def find_reserved_extra_arg(extra_args)` - *Return the first extra arg that collides with a managed launcher flag.*
 - `def default_state_path()`
 - `def default_log_path()`
 - `def _url_host(host)`
@@ -295,10 +300,11 @@
 ### [`gguf_run/settings_menu.py`](gguf_run/settings_menu.py)
 > *Interactive first-run setup wizard, main menu, and settings menu for gguf-run.*
 
-**Size**: `513` lines
+**Size**: `561` lines
 
 **Functions:**
 - `def _on_off(flag)`
+- `def _save_with_notice(candidate, path, current, ok_notice)` - *Persist `candidate`; on OSError keep `current` and report the failure.*
 - `def run_first_run_setup(cfg, *, config_path, browse_folder_fn, parse_ctx_fn, suggest_dirs_fn, find_engine_fn)` - *Guided 4-step first-run setup wizard (Enter accepts smart defaults at each step).*
 - `def _is_valid_ipv6(host)`
 - `def _is_valid_hostname(host)`
@@ -311,7 +317,7 @@
 ### [`gguf_run/tui.py`](gguf_run/tui.py)
 > *Zero-dependency terminal UI helpers: ASCII art banner, ANSI styling, and in-place redraw.*
 
-**Size**: `166` lines
+**Size**: `168` lines
 
 **Functions:**
 - `def reset_vt_cache()` - *Reset the cached Windows VT capability probe.*
@@ -419,12 +425,17 @@
 ### [`tests/test_gui_tui.py`](tests/test_gui_tui.py)
 > *Headless unit tests for GUI pure logic and TUI rendering/color helpers.*
 
-**Size**: `265` lines
+**Size**: `329` lines
 
 **Classes:**
 - `class TestGuiPureLogic`
   - Method `.test_ui_queue_preserves_order_and_continues_after_error()`
   - Method `.test_ctx_parsing_resolve_and_format()`
+  - Method `.test_ui_queue_respects_max_callbacks_per_tick()`
+  - Method `.test_merge_models_dirs_preserves_order_and_dedupes()`
+  - Method `.test_resolve_download_dirs_adds_resolved_destination()`
+  - Method `.test_normalize_bind_host_accepts_hostnames_and_ipv6()`
+  - Method `.test_clamp_geometry_keeps_saved_window_on_screen()`
   - Method `.test_build_model_rows_filter_sort_and_labels()`
   - Method `.test_parse_gpu_layers_and_extra_args()`
   - Method `.test_read_log_tail()`
@@ -484,7 +495,7 @@
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `155` lines
+**Size**: `178` lines
 
 **Classes:**
 - `class TestServerLifecycle`
@@ -492,6 +503,7 @@
   - Method `.test_is_pid_running_windows_exact_csv_match()`
   - Method `.test_check_health_variants()`
   - Method `.test_start_server_validates_inputs_and_passes_extra_args()`
+  - Method `.test_find_reserved_extra_arg_flags_managed_options()`
   - Method `.test_start_server_early_exit_cleans_state_and_raises_with_tail()`
   - Method `.test_get_server_status_rejects_bool_port_and_tail_log_seeks()`
   - Method `.test_stop_server_only_kills_verified_tracked_pid_by_default()`
@@ -501,7 +513,7 @@
 ### [`tests/test_settings_menu.py`](tests/test_settings_menu.py)
 > *Unit tests for the interactive settings menu.*
 
-**Size**: `164` lines
+**Size**: `242` lines
 
 **Classes:**
 - `class TestSettingsMenu`
@@ -512,5 +524,9 @@
   - Method `.test_settings_menu_rejects_bare_ipv6_and_empty_folder()`
   - Method `.test_parse_context_upper_bound()`
   - Method `.test_main_menu_action_mapping()`
+  - Method `.test_settings_menu_save_failure_keeps_previous_value()`
+  - Method `.test_first_run_setup_save_failure_still_returns_in_memory_config()`
+  - Method `.test_first_run_setup_engine_prompt_matches_keep_current_behavior()`
+  - Method `.test_settings_menu_link_exception_is_reported_as_notice()`
 
 ---
