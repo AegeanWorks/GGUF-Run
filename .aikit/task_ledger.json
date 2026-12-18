@@ -1,17 +1,17 @@
 {
   "active_task": {
     "active_phase": 5,
-    "completed_at": 1797576365.47,
-    "completed_head": "10f68f3d6681cbb0f0804910467177b410437de7",
-    "completed_tree": "7cde25749c32eea995ff82c8fdf4acacbe775751",
+    "completed_at": 1797578454.32499,
+    "completed_head": "f1dffd382c7c94a41964adb3b2d079e9f8a1a018",
+    "completed_tree": "72e1b1627194aac612994ea1209ba67d38be7b33",
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797583563.70745,
+    "lease_until": 1797585652.40895,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
     "status": "completed",
-    "task_id": "T22",
-    "updated_at": 1797576363.70745,
+    "task_id": "T23",
+    "updated_at": 1797578452.40895,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,65 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (49 tests in 0.8s); applied GUI threading and tests audit fixes",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T16",
-      "timestamp": 1797412581.91925,
-      "timestamp_str": "2026-12-16 12:16:21",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T16' completed successfully.",
-      "head": "f42919da3a8bb21a9f838a3cac92c6537b8c0dfa",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T16",
-      "timestamp": 1797412598.55287,
-      "timestamp_str": "2026-12-16 12:16:38"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply CLI/TUI audit fixes: tk.Tk TclError to RuntimeError and --gui fallback, IPv6-safe settings host parsing/validation, reject empty folder inputs, cap --ctx at 4M, absolute path picker bypass, --json/--save-dir validation, faster VT screen clear, tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Prevents headless --gui traceback, sticky corrupt host config, CWD folder persistence, absurd context values, and ambiguous picker input",
-        "mitigation": "51 tests pass, 6/6 gates pass",
-        "risks": "contract: context capped at 4M tokens; dependency: none; concurrency: none; state: none",
-        "why": "Work on findings from free-model CLI/TUI audit subagent"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "eb1f73c3f8f6878f2142a89fee45d424cddde612e9403e4cd40a1d8517aebb2f",
-      "status": "in_progress",
-      "task_id": "T17",
-      "timestamp": 1797415816.58512,
-      "timestamp_str": "2026-12-16 13:10:16",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -408,6 +349,65 @@
       "task_id": "T22",
       "timestamp": 1797576365.47,
       "timestamp_str": "2026-12-18 09:46:05"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/2] Apply server-lifetime, discovery/HF, download-integrity and CLI review fixes: PID-reuse guards, health no-proxy, taskkill exit wait, all-address port probe, -p reserved, defensive metadata scan, transient HF misses not cached, unknown-layer fit verdict, stream-aligned oversized strings, resume sidecar/Content-Range/416 restart/hash/size/GGUF-header verification, Windows-safe names, strict shards, CLI mode/frontend conflicts, gpu-layers/empty-flag validation, GUI stale-repo/cancel/progress/button lock",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Safer process stop and port/health probing, scans survive unreadable files, wrong fit labels fixed, resumable downloads cannot corrupt or accept HTML/truncated files, clear CLI errors instead of silent overrides, GUI download dialog cannot mix repos or lose partial progress",
+        "mitigation": "all changes confined to gguf-run Python modules, demo.py and README; 98 unit tests pass (29 new); 6/6 AIKit gates pass",
+        "risks": "contract: --dest/--hf-file require --download, command modes are exclusive, --gui rejects options it ignores, negative --gpu-layers rejected, downloads verify size/SHA-256/GGUF magic and discard legacy untrusted .part files; dependency: none; concurrency: cancel flags shared between UI thread and worker, server PID/port probes unchanged; state: GUI adds fetched_repo and cancel_download only",
+        "why": "Apply verified findings from the GGUF-Run server, discovery/GGUF/fit, HF download, and CLI/tests/docs review subagents"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "5751326771c3c90a1729cf4989902c3324c05bb24df8af54efc1f3056b873419",
+      "status": "in_progress",
+      "task_id": "T23",
+      "timestamp": 1797578444.67289,
+      "timestamp_str": "2026-12-18 10:20:44",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[2/2] 6/6 AIKit gates passed (98 tests); server, download, meta and CLI review fixes verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T23",
+      "timestamp": 1797578452.40895,
+      "timestamp_str": "2026-12-18 10:20:52",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T23' completed successfully.",
+      "head": "f1dffd382c7c94a41964adb3b2d079e9f8a1a018",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T23",
+      "timestamp": 1797578454.32499,
+      "timestamp_str": "2026-12-18 10:20:54"
     }
   ],
   "version": 1
