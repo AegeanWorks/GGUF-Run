@@ -358,8 +358,8 @@ def _download_lock(final_path: Path):
     """Serialize downloads of the same target across processes with an exclusive lock file.
 
     The lock records its owner PID and is heartbeated during transfer. A lock
-    is stolen when its owner is known dead; an old lock with an unreadable or
-    payload-less owner falls back to the 24 h stale window.
+    is reclaimed when its owner is known dead, or when its mtime is older than
+    the 24 h stale window (covering PID reuse and owners without heartbeats).
     """
     lock_path = final_path.with_name(f".{final_path.name}.lock")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -379,11 +379,9 @@ def _download_lock(final_path: Path):
             except OSError:
                 age = 0.0
             owner_pid = _lock_owner_pid(lock_path)
-            stale = False
-            if owner_pid is not None:
+            stale = age > _LOCK_STALE_SECONDS
+            if not stale and owner_pid is not None:
                 stale = not _pid_is_running(owner_pid)
-            elif age > _LOCK_STALE_SECONDS:
-                stale = True
             if stale:
                 try:
                     lock_path.unlink()

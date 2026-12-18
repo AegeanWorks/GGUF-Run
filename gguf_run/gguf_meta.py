@@ -604,10 +604,11 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
                 if want > len(buffer):
                     # Append only the new bytes; never re-read the prefix.
                     stream.seek(len(buffer))
-                    buffer += stream.read(want - len(buffer))
-                if len(buffer) < 24:
-                    if len(buffer) >= file_size:
+                    chunk = stream.read(want - len(buffer))
+                    if not chunk:
                         return fallback
+                    buffer += chunk
+                if len(buffer) < 24:
                     continue
                 parser.feed(buffer)
                 if not parser.header_ok:

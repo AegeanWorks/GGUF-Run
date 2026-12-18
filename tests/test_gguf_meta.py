@@ -401,6 +401,17 @@ class TestGgufMeta(unittest.TestCase):
         self.assertEqual(meta.architecture, "llama")
         self.assertEqual(meta.display_name, "malformed_value")
 
+    def test_short_header_read_returns_unparsed_fallback(self) -> None:
+        import io
+        from unittest.mock import patch
+
+        path = self.tmp_dir / "short_read.gguf"
+        header = b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", 0)
+        path.write_bytes(header + b"\x00" * 64)
+        with patch.object(Path, "open", return_value=io.BytesIO(header[:20])):
+            meta = read_gguf_metadata(path)
+        self.assertFalse(meta.header_parsed)
+
     def test_memory_cursor_semantics_and_budget(self) -> None:
         from gguf_run import gguf_meta
 

@@ -697,16 +697,23 @@ class TestHfDownload(unittest.TestCase):
                 )
         self.assertFalse(lock.exists())
 
-        # A live owner's old lock is still respected despite the 24 h age rule.
+        # A fresh lock held by a live owner still blocks a second download.
         lock.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
-        old = time.time() - 48 * 3600
-        os.utime(lock, (old, old))
         with patch("gguf_run.hf_download._pid_is_running", return_value=True):
             with self.assertRaisesRegex(RuntimeError, "Another download appears to be writing"):
                 with hf_download._download_lock(final):
                     pass
         self.assertTrue(lock.exists())
-        lock.unlink()
+
+        # An aged lock is reclaimed even if its PID is alive and later reused.
+        old = time.time() - 48 * 3600
+        os.utime(lock, (old, old))
+        with patch("gguf_run.hf_download._pid_is_running", return_value=True):
+            with hf_download._download_lock(final):
+                self.assertEqual(
+                    json.loads(lock.read_text(encoding="utf-8"))["pid"], os.getpid()
+                )
+        self.assertFalse(lock.exists())
 
     def test_sidecar_oversized_is_treated_as_missing(self) -> None:
         from gguf_run.hf_download import MAX_SIDECAR_BYTES
