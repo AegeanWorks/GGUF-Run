@@ -10,7 +10,7 @@
 - **Total Classes**: `27`
 - **Total Top-Level Functions**: `167`
 - **Total Class Methods**: `200`
-- **Total Source Lines**: `12972`
+- **Total Source Lines**: `12968`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`28` module(s))
@@ -504,7 +504,7 @@
 ### [`tests/test_gui_tui.py`](tests/test_gui_tui.py)
 > *Headless unit tests for GUI pure logic and TUI rendering/color helpers.*
 
-**Size**: `412` lines
+**Size**: `408` lines
 
 **Classes:**
 - `class TestGuiPureLogic`
