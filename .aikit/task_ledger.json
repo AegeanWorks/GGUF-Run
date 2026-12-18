@@ -22,99 +22,6 @@
   "checkpoints": [
     {
       "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (98 tests); server, download, meta and CLI review fixes verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T23",
-      "timestamp": 1797578452.40895,
-      "timestamp_str": "2026-12-18 10:20:52",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T23' completed successfully.",
-      "head": "f1dffd382c7c94a41964adb3b2d079e9f8a1a018",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T23",
-      "timestamp": 1797578454.32499,
-      "timestamp_str": "2026-12-18 10:20:54"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "Apply client-sync/config/settings review fixes: fix UnboundLocalError installing into existing opencode config without providers block; disclose JSONC/BOM rewrites; quarantine corrupt config and add format_version + .bak + unknown-key preservation; shared validation module for host/context/port/alias/loopback with ASCII-digit parsing; bracket IPv6 baseURLs/URLs and flag endpoint mismatch + duplicate aliases in status with mtime cache; validate CLI --host/--alias and skip missing --save-dir folders; settings menu accepts bare IPv6/host-only/port-only input, validates aliases, prunes renamed alias, keeps prior engine on bad wizard path, shows Unchanged notices; GUI Settings Link saves before linking; 14 new tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Fresh/blank OpenCode configs install without crashing, corrupt or newer configs are never silently overwritten, IPv6 links produce valid URLs, status surfaces mismatch/duplicate/read errors, CLI/settings validation is consistent and Unicode digits no longer crash",
-        "mitigation": "all changes confined to gguf-run Python modules and tests; 112 unit tests pass; 6/6 AIKit gates pass before commit",
-        "risks": "contract: config.json gains format_version and .bak on save; invalid stored host/alias/ctx are normalized on load; --host/--alias/--gpu-layers validated; settings menu accepts bare IPv6/host-only/port-only endpoint input; opencode status uses mtime cache and endpoint_mismatch flag; dependency: none; concurrency: status cache guarded by a lock; state: config _extra preserves unknown keys, GUI initial_values reset after save",
-        "why": "Apply verified findings from the GGUF-Run client-sync, config and settings-menu review subagent"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "status": "in_progress",
-      "task_id": "T24",
-      "timestamp": 1797580428.24012,
-      "timestamp_str": "2026-12-18 10:53:48",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[1/1] 6/6 AIKit gates passed (112 tests); client-sync, config and settings review fixes verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T24",
-      "timestamp": 1797580446.49675,
-      "timestamp_str": "2026-12-18 10:54:06",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T24' completed successfully.",
-      "head": "ea28f8ed30f5e7c9ea7c77c0e5a323d4c72a2a9a",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T24",
-      "timestamp": 1797580564.83774,
-      "timestamp_str": "2026-12-18 10:56:04"
-    },
-    {
-      "agent": "kilo:t3",
       "description": "Round-2 coverage hardening: add tests/test_validation.py and ~61 regression tests across CLI flows/launch/picker/menu, server stop/start/status/health/PID fallbacks, HF download redirects/search/resume/errors/progress, discovery/hardware/fit exact values, client_sync JSONC/status/reload/install, config quarantine/version/atomic cleanup, GGUF v2/limits/classification, hf_lookup HTTP/search/cache, settings wizard/settings-menu/EOF flows, GUI launch no-display/construction smoke; fix hermeticity (temp configs/patched opencode/port); restore GUI empty-alias fallback",
       "files_affected": [],
       "impact_assessment": {
@@ -403,6 +310,80 @@
       "task_id": "T29",
       "timestamp": 1797618990.39037,
       "timestamp_str": "2026-12-18 21:36:30"
+    },
+    {
+      "agent": "reforge",
+      "description": "run started (start=3, step=3, stop=0)",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge run",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797619384.0389,
+      "timestamp_str": "2026-12-18 21:43:04"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 1: run-1 stage 1: window 3, 3 commit(s), 13 file(s) reviewed (unreviewed), 50 finding(s), 0 repaired, empty — nothing to commit (reliability=50)",
+      "files_affected": [
+        "gguf_run/gui.py",
+        "gguf_run/hf_download.py",
+        "gguf_run/hf_lookup.py",
+        "gguf_run/server.py",
+        "tests/test_hf_download.py"
+      ],
+      "operator_task": "T29",
+      "phase": "reforge stage 1",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797619404.91651,
+      "timestamp_str": "2026-12-18 21:43:24"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 1: run-1 stage 1: window 3, 3 commit(s), 13 file(s) reviewed (reviewed), 55 finding(s), 5 repaired, empty — nothing to commit (improvement=3, reliability=50, review=2)",
+      "files_affected": [
+        "gguf_run/gui.py",
+        "gguf_run/hf_download.py",
+        "gguf_run/hf_lookup.py",
+        "gguf_run/server.py",
+        "tests/test_hf_download.py",
+        "gguf_run/gguf_meta.py",
+        "tests/test_gguf_meta.py"
+      ],
+      "operator_task": "T29",
+      "phase": "reforge stage 1",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797621575.78435,
+      "timestamp_str": "2026-12-18 22:19:35"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 2: run-1 stage 2: window 6, 3 commit(s), 18 file(s) reviewed (unreviewed), 0 finding(s), 0 repaired, empty — nothing to commit",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 2",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797621733.19867,
+      "timestamp_str": "2026-12-18 22:22:13"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 2: stage 2 host review reviewed; run active; coverage 90/90",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 2",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623088.67143,
+      "timestamp_str": "2026-12-18 22:44:48"
     }
   ],
   "version": 1
