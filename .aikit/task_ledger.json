@@ -1,20 +1,17 @@
 {
   "active_task": {
-    "active_phase": 2,
+    "active_phase": 5,
+    "completed_at": 1797592405.42349,
+    "completed_head": "c3817f40444b304432ba33b89eb6e40dd745377f",
+    "completed_tree": "5785f1e013c82f76abe360de6afc441da6d9898b",
     "continuations": [],
-    "impact_assessment": {
-      "benefits": "Model scans of large-vocabulary folders finish in seconds instead of minutes; tests are hermetic and fast; large-header growth and truncation are covered",
-      "mitigation": "206 unit tests pass in ~3.8 s; 6/6 AIKit gates pass; live llama-server launch/status/completion/stop verified with q8_0 KV flags",
-      "risks": "contract: none; parsing behavior unchanged for normal files (same KV values, budgets and fallbacks); large metadata regions (>1 MiB) are read in growing chunks up to 64 MiB; dependency: none; concurrency: unchanged ThreadPoolExecutor scan; state: reads only, header buffers at most 64 MiB per file and are released immediately",
-      "why": "Live end-to-end smoke test hung for >20 s scanning the local AI-Models folder because _bounded_seek sought to EOF for every skipped tokenizer string; tests also silently hit the real network probe and a 1 s deadline"
-    },
-    "last_phase": "phase 2",
-    "lease_until": 1797599593.17526,
+    "last_phase": "phase 4",
+    "lease_until": 1797599599.83458,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T28",
-    "updated_at": 1797592393.17526,
+    "updated_at": 1797592399.83458,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -23,47 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T21' completed successfully.",
-      "head": "305c8ca1344d749ea40287897d4528995eebd155",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T21",
-      "timestamp": 1797432189.16206,
-      "timestamp_str": "2026-12-16 17:43:09"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply GUI/TUI review fixes: close/download-cancel lifecycle, rescan-pending drain on link/busy, settings dirty confirm, host/ctx/extra-arg validation, download generation guards, dock control lock, log poll resync, accessible accent bg, geometry clamp, search Enter, TUI save errors; add 10 tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "No silent data/config loss on quit, cancelable downloads, no duplicate search results, invalid host/ctx/extra args rejected before save, locked dock during operations, robust log polling, better contrast and window restore",
-        "mitigation": "changes confined to GUI/TUI/settings-menu code plus server reserved-flag helper; 69 unit tests pass (10 new); 6/6 AIKit gates pass",
-        "risks": "contract: quit confirms during launch/link/download and cancels active download; Settings Esc/WM-close confirms when dirty; invalid IPv6/extra args rejected; folder browse appends instead of replacing; dependency: none; concurrency: worker flags/cancel set from UI thread and observed by workers; state: in-memory cancel_download/log_last_stamp fields only",
-        "why": "Apply verified findings from the GGUF-Run GUI/TUI review subagent"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "3cdf3e39bf0b4f032050d3dc9a82b15c8f079a1cc93b2571a0138a251ff6ae98",
-      "status": "in_progress",
-      "task_id": "T22",
-      "timestamp": 1797576349.38353,
-      "timestamp_str": "2026-12-18 09:45:49",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -412,6 +368,41 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[1/1] 6/6 AIKit gates passed (206 tests); cold model scan 116s -> ~5s; live llama-server launch verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T28",
+      "timestamp": 1797592399.83458,
+      "timestamp_str": "2026-12-18 14:13:19",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T28' completed successfully.",
+      "head": "c3817f40444b304432ba33b89eb6e40dd745377f",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T28",
+      "timestamp": 1797592405.42349,
+      "timestamp_str": "2026-12-18 14:13:25"
     }
   ],
   "version": 1
