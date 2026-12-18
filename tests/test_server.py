@@ -96,6 +96,7 @@ class TestServerLifecycle(unittest.TestCase):
             patch("gguf_run.server.is_port_in_use", return_value=False),
             patch("gguf_run.server.subprocess.Popen", return_value=fake_proc) as mock_popen,
             patch("gguf_run.server.check_health", return_value=(True, "ok")),
+            patch("gguf_run.server.list_server_models", return_value=("local-model",)),
         ):
             handle = start_server(
                 exe,
@@ -382,6 +383,7 @@ class TestServerLifecycle(unittest.TestCase):
             patch("gguf_run.server.is_port_in_use", return_value=False),
             patch("gguf_run.server.subprocess.Popen", return_value=fake_proc) as mock_popen,
             patch("gguf_run.server.check_health", return_value=(True, "ok")),
+            patch("gguf_run.server.list_server_models", return_value=()),
         ):
             handle = start_server(
                 exe,

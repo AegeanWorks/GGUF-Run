@@ -7,10 +7,10 @@
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `28`
-- **Total Classes**: `29`
-- **Total Top-Level Functions**: `182`
-- **Total Class Methods**: `236`
-- **Total Source Lines**: `14430`
+- **Total Classes**: `30`
+- **Total Top-Level Functions**: `183`
+- **Total Class Methods**: `243`
+- **Total Source Lines**: `14609`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`28` module(s))
@@ -160,9 +160,15 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `519` lines
+**Size**: `634` lines
 
 **Classes:**
+- `class _MemoryCursor` - *Minimal read-only file-like cursor over an in-memory header buffer.*
+  - Method `.__init__(data)`
+  - Method `.read(size)`
+  - Method `.tell()`
+  - Method `.seek(offset, whence)`
+  - Method `.skip_string_array(count, budget)` - *Advance past `count` length-prefixed strings in one tight loop.*
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
   - Property `.file_size_gb`
   - Property `.effective_head_dim_k`
@@ -179,13 +185,14 @@
 - `def _read_exact(stream, size)`
 - `def _read_u64(stream)`
 - `def _read_u32(stream)`
-- `def _bounded_seek(stream, offset)`
-- `def _read_string(stream, *, keep, budget, max_length)`
-- `def _skip_value(stream, value_type, _depth, budget)`
-- `def _read_value(stream, value_type, budget)`
+- `def _bounded_seek(stream, offset, end)` - *Seek forward `offset` bytes, refusing to pass `end` (the file size).*
+- `def _read_string(stream, *, keep, budget, max_length, end)`
+- `def _skip_value(stream, value_type, _depth, budget, end)`
+- `def _read_value(stream, value_type, budget, end)`
 - `def _is_wanted_key(key)`
 - `def _infer_quant_from_filename(path)`
 - `def _as_int(value)`
+- `def _scan_kv_header(buffer)` - *Parse KV entries from a header buffer.*
 - `def read_gguf_metadata(path)` - *Read GGUF header metadata with safe fallback to filename/size heuristics.*
 
 ---
@@ -278,7 +285,7 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `311` lines
+**Size**: `312` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
@@ -514,7 +521,7 @@
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `299` lines
+**Size**: `360` lines
 
 **Classes:**
 - `class TestGgufMeta`
@@ -531,6 +538,8 @@
   - Method `.test_header_budgets_stop_crafted_files_quickly()`
   - Method `.test_display_name_and_fallback_are_sanitized()`
   - Method `.test_extract_hf_repo_id_rejects_dot_segments()`
+  - Method `.test_header_larger_than_first_buffer_step_grows_buffer()`
+  - Method `.test_memory_cursor_semantics_and_budget()`
 
 **Functions:**
 - `def _pack_gguf_str(text)`
@@ -650,7 +659,7 @@
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `638` lines
+**Size**: `640` lines
 
 **Classes:**
 - `class TestServerLifecycle`

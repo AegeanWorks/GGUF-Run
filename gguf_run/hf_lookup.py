@@ -25,6 +25,7 @@ MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
 DEFAULT_TIMEOUT_SECONDS = 1.5
 MAX_UNCACHED_LOOKUPS_PER_RUN = 6
 MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024
+ENRICH_DEADLINE_GRACE_SECONDS = 0.5
 _CACHE_WRITE_LOCK = threading.Lock()
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
 _QUANT_STRIP_RE = re.compile(
@@ -240,7 +241,7 @@ def enrich_models_with_hf(
             pool = ThreadPoolExecutor(max_workers=workers)
             # Overall deadline: a hung worker must not keep the scan waiting
             # (ThreadPoolExecutor's context manager joins every thread).
-            deadline = time.monotonic() + timeout + 1.0
+            deadline = time.monotonic() + timeout + ENRICH_DEADLINE_GRACE_SECONDS
             try:
                 future_map = {
                     key: pool.submit(fetch_hf_model_info, meta, timeout=timeout)

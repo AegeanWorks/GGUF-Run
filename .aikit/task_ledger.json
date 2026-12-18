@@ -1,17 +1,20 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797589065.43533,
-    "completed_head": "9eb0936d8df0d231b17ae749ee422414ad0cdc26",
-    "completed_tree": "65dfcef84dfce85ca6172ec3448e22393aabf3a7",
+    "active_phase": 2,
     "continuations": [],
-    "last_phase": "phase 4",
-    "lease_until": 1797596258.85382,
+    "impact_assessment": {
+      "benefits": "Model scans of large-vocabulary folders finish in seconds instead of minutes; tests are hermetic and fast; large-header growth and truncation are covered",
+      "mitigation": "206 unit tests pass in ~3.8 s; 6/6 AIKit gates pass; live llama-server launch/status/completion/stop verified with q8_0 KV flags",
+      "risks": "contract: none; parsing behavior unchanged for normal files (same KV values, budgets and fallbacks); large metadata regions (>1 MiB) are read in growing chunks up to 64 MiB; dependency: none; concurrency: unchanged ThreadPoolExecutor scan; state: reads only, header buffers at most 64 MiB per file and are released immediately",
+      "why": "Live end-to-end smoke test hung for >20 s scanning the local AI-Models folder because _bounded_seek sought to EOF for every skipped tokenizer string; tests also silently hit the real network probe and a 1 s deadline"
+    },
+    "last_phase": "phase 2",
+    "lease_until": 1797599593.17526,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "completed",
-    "task_id": "T27",
-    "updated_at": 1797589058.85382,
+    "status": "in_progress",
+    "task_id": "T28",
+    "updated_at": 1797592393.17526,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,24 +23,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (59 tests in 3.2s); Hugging Face search/download added to CLI and GUI",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T21",
-      "timestamp": 1797432155.51942,
-      "timestamp_str": "2026-12-16 17:42:35",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "delivery": {
@@ -404,6 +389,29 @@
       "task_id": "T27",
       "timestamp": 1797589065.43533,
       "timestamp_str": "2026-12-18 13:17:45"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "Fix GGUF metadata scan performance: parse header from an in-memory _MemoryCursor with growing buffer steps (1/4/16/64 MiB) and a tight bulk string-array skipper instead of per-string file seeks (cold scan of a 64-model folder: 116 s -> ~5 s); reduce HF enrich deadline grace to 0.5 s; mock /v1/models probe in slow tests (suite 5.4 s -> ~2-3.8 s); add buffer-growth, truncation and cursor/budget tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Model scans of large-vocabulary folders finish in seconds instead of minutes; tests are hermetic and fast; large-header growth and truncation are covered",
+        "mitigation": "206 unit tests pass in ~3.8 s; 6/6 AIKit gates pass; live llama-server launch/status/completion/stop verified with q8_0 KV flags",
+        "risks": "contract: none; parsing behavior unchanged for normal files (same KV values, budgets and fallbacks); large metadata regions (>1 MiB) are read in growing chunks up to 64 MiB; dependency: none; concurrency: unchanged ThreadPoolExecutor scan; state: reads only, header buffers at most 64 MiB per file and are released immediately",
+        "why": "Live end-to-end smoke test hung for >20 s scanning the local AI-Models folder because _bounded_seek sought to EOF for every skipped tokenizer string; tests also silently hit the real network probe and a 1 s deadline"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "status": "in_progress",
+      "task_id": "T28",
+      "timestamp": 1797592393.17526,
+      "timestamp_str": "2026-12-18 14:13:13",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1

@@ -21,6 +21,70 @@ MAX_KEY_BYTES = 512
 MAX_TOTAL_SKIP_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_KEPT_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_SKIP_ELEMENTS = 2_000_000
+# Header metadata is parsed from an in-memory buffer: skipping a 150k-token
+# vocabulary with per-string file reads/seeks took ~0.5 s per model; parsing
+# memory is ~100x faster. Start small and grow only when the metadata region
+# does not fit.
+_HEADER_BUFFER_STEPS = (1 << 20, 4 << 20, 16 << 20, 64 << 20)
+
+
+class _MemoryCursor:
+    """Minimal read-only file-like cursor over an in-memory header buffer."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size < 0:
+            tail = self._data[self._pos :]
+            self._pos = len(self._data)
+            return tail
+        chunk = self._data[self._pos : self._pos + size]
+        self._pos += len(chunk)
+        return chunk
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 2:
+            self._pos = len(self._data) + offset
+        elif whence == 1:
+            self._pos += offset
+        else:
+            self._pos = offset
+        if self._pos < 0:
+            self._pos = 0
+        return self._pos
+
+    def skip_string_array(self, count: int, budget: Optional["_HeaderBudget"]) -> None:
+        """Advance past `count` length-prefixed strings in one tight loop.
+
+        Skipping a 150k-token vocabulary through the generic per-string helpers
+        cost ~0.4 s per model; this in-memory loop is ~10x faster.
+        """
+        data = self._data
+        end = len(data)
+        pos = self._pos
+        total = 0
+        unpack_from = struct.unpack_from
+        if budget is not None:
+            budget.elements += count
+            if budget.elements > MAX_TOTAL_SKIP_ELEMENTS:
+                raise ValueError("GGUF header array budget exceeded")
+        for _ in range(count):
+            if pos + 8 > end:
+                raise EOFError("GGUF value extends past end of file")
+            length = unpack_from("<Q", data, pos)[0]
+            pos += 8
+            if length > end - pos:
+                raise EOFError("GGUF value extends past end of file")
+            pos += length
+            total += length
+        self._pos = pos
+        if budget is not None:
+            budget.skip(total)
 
 # GGUF value type tags (ggml / llama.cpp spec)
 _TYPE_UINT8 = 0
@@ -253,13 +317,20 @@ def _read_u32(stream: BinaryIO) -> int:
     return struct.unpack("<I", _read_exact(stream, 4))[0]
 
 
-def _bounded_seek(stream: BinaryIO, offset: int) -> None:
+def _bounded_seek(stream: BinaryIO, offset: int, end: Optional[int] = None) -> None:
+    """Seek forward `offset` bytes, refusing to pass `end` (the file size).
+
+    `end` is passed in by the header scanner so skipping thousands of tokenizer
+    strings does not seek to EOF and back on every string (which made scanning
+    large-vocabulary models take tens of seconds).
+    """
     if offset < 0:
         raise ValueError("Negative GGUF seek offset")
     pos = stream.tell()
-    stream.seek(0, 2)
-    end = stream.tell()
-    stream.seek(pos)
+    if end is None:
+        stream.seek(0, 2)
+        end = stream.tell()
+        stream.seek(pos)
     if pos + offset > end:
         raise EOFError("GGUF value extends past end of file")
     stream.seek(offset, 1)
@@ -295,6 +366,7 @@ def _read_string(
     keep: bool,
     budget: Optional[_HeaderBudget] = None,
     max_length: int = MAX_STRING_BYTES,
+    end: Optional[int] = None,
 ) -> Optional[str]:
     length = _read_u64(stream)
     if length > max_length:
@@ -303,12 +375,12 @@ def _read_string(
         # offset.
         if budget is not None:
             budget.skip(length)
-        _bounded_seek(stream, length)
+        _bounded_seek(stream, length, end)
         return None
     if not keep:
         if budget is not None:
             budget.skip(length)
-        _bounded_seek(stream, length)
+        _bounded_seek(stream, length, end)
         return None
     if budget is not None:
         budget.keep(length)
@@ -321,6 +393,7 @@ def _skip_value(
     value_type: int,
     _depth: int = 0,
     budget: Optional[_HeaderBudget] = None,
+    end: Optional[int] = None,
 ) -> None:
     if _depth > 8:
         raise ValueError("GGUF nested array depth exceeded")
@@ -328,10 +401,10 @@ def _skip_value(
         _, size = _SCALAR_STRUCTS[value_type]
         if budget is not None:
             budget.skip(size)
-        _bounded_seek(stream, size)
+        _bounded_seek(stream, size, end)
         return
     if value_type == _TYPE_STRING:
-        _read_string(stream, keep=False, budget=budget)
+        _read_string(stream, keep=False, budget=budget, end=end)
         return
     if value_type == _TYPE_ARRAY:
         elem_type = _read_u32(stream)
@@ -342,15 +415,18 @@ def _skip_value(
             _, size = _SCALAR_STRUCTS[elem_type]
             if budget is not None:
                 budget.skip(size * count)
-            _bounded_seek(stream, size * count)
+            _bounded_seek(stream, size * count, end)
             return
         if elem_type == _TYPE_STRING:
             if count > MAX_ARRAY_SKIP_STRING_COUNT:
                 raise ValueError(f"GGUF string array too large: {count}")
+            if isinstance(stream, _MemoryCursor):
+                stream.skip_string_array(count, budget)
+                return
             for _ in range(count):
                 if budget is not None:
                     budget.element()
-                _read_string(stream, keep=False, budget=budget)
+                _read_string(stream, keep=False, budget=budget, end=end)
             return
         if elem_type == _TYPE_ARRAY:
             if count > 1024:
@@ -358,7 +434,9 @@ def _skip_value(
             for _ in range(count):
                 if budget is not None:
                     budget.element()
-                _skip_value(stream, _TYPE_ARRAY, _depth=_depth + 1, budget=budget)
+                _skip_value(
+                    stream, _TYPE_ARRAY, _depth=_depth + 1, budget=budget, end=end
+                )
             return
         raise ValueError(f"Unsupported GGUF array element type: {elem_type}")
     raise ValueError(f"Unsupported GGUF value type: {value_type}")
@@ -368,14 +446,15 @@ def _read_value(
     stream: BinaryIO,
     value_type: int,
     budget: Optional[_HeaderBudget] = None,
+    end: Optional[int] = None,
 ) -> Any:
     if value_type in _SCALAR_STRUCTS:
         fmt, size = _SCALAR_STRUCTS[value_type]
         return struct.unpack(fmt, _read_exact(stream, size))[0]
     if value_type == _TYPE_STRING:
-        return _read_string(stream, keep=True, budget=budget)
+        return _read_string(stream, keep=True, budget=budget, end=end)
     if value_type == _TYPE_ARRAY:
-        _skip_value(stream, _TYPE_ARRAY, budget=budget)
+        _skip_value(stream, _TYPE_ARRAY, budget=budget, end=end)
         return None
     raise ValueError(f"Unsupported GGUF value type: {value_type}")
 
@@ -401,6 +480,50 @@ def _as_int(value: Any) -> Optional[int]:
     return None
 
 
+def _scan_kv_header(buffer: bytes) -> tuple[dict[str, Any], bool, bool]:
+    """Parse KV entries from a header buffer.
+
+    Returns (kv, header_ok, completed). `header_ok` is False when the magic or
+    version is wrong; `completed` is True when every KV entry in the file was
+    parsed (so the caller does not need a larger buffer).
+    """
+    kv: dict[str, Any] = {}
+    stream = _MemoryCursor(buffer)
+    stream_end = len(buffer)
+    try:
+        magic = _read_exact(stream, 4)
+        if magic != GGUF_MAGIC:
+            return kv, False, False
+        version = _read_u32(stream)
+        if version not in (2, 3):
+            return kv, False, False
+        _tensor_count = _read_u64(stream)
+        kv_count = _read_u64(stream)
+    except (EOFError, ValueError, struct.error):
+        return kv, True, False
+    limit = min(kv_count, MAX_KV_SCAN)
+    budget = _HeaderBudget()
+    completed = True
+    for _ in range(limit):
+        try:
+            key = _read_string(
+                stream,
+                keep=True,
+                budget=budget,
+                max_length=MAX_KEY_BYTES,
+                end=stream_end,
+            )
+            value_type = _read_u32(stream)
+            if key is not None and _is_wanted_key(key):
+                kv[key] = _read_value(stream, value_type, budget=budget, end=stream_end)
+            else:
+                _skip_value(stream, value_type, budget=budget, end=stream_end)
+        except (EOFError, ValueError, struct.error):
+            completed = False
+            break
+    return kv, True, completed
+
+
 def read_gguf_metadata(path: Path) -> GgufMetadata:
     """Read GGUF header metadata with safe fallback to filename/size heuristics."""
     try:
@@ -423,29 +546,21 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
     kv: dict[str, Any] = {}
     try:
         with path.open("rb") as stream:
-            magic = _read_exact(stream, 4)
-            if magic != GGUF_MAGIC:
-                return fallback
-            version = _read_u32(stream)
-            if version not in (2, 3):
-                return fallback
-            _tensor_count = _read_u64(stream)
-            kv_count = _read_u64(stream)
-            limit = min(kv_count, MAX_KV_SCAN)
-            budget = _HeaderBudget()
-            for _ in range(limit):
-                try:
-                    key = _read_string(
-                        stream, keep=True, budget=budget, max_length=MAX_KEY_BYTES
-                    )
-                    value_type = _read_u32(stream)
-                    if key is not None and _is_wanted_key(key):
-                        kv[key] = _read_value(stream, value_type, budget=budget)
-                    else:
-                        _skip_value(stream, value_type, budget=budget)
-                except (EOFError, ValueError, struct.error):
+            buffer = b""
+            for step in _HEADER_BUFFER_STEPS:
+                want = min(file_size, step)
+                if want > len(buffer):
+                    stream.seek(0)
+                    buffer = stream.read(want)
+                if len(buffer) < 24:
+                    return fallback
+                scan_kv, header_ok, completed = _scan_kv_header(buffer)
+                if not header_ok:
+                    return fallback
+                kv = scan_kv
+                if completed or len(buffer) >= file_size:
                     break
-    except (OSError, EOFError, ValueError, struct.error):
+    except (OSError, ValueError, struct.error):
         if not kv:
             return fallback
 

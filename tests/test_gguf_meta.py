@@ -294,6 +294,67 @@ class TestGgufMeta(unittest.TestCase):
         self.assertIsNone(extract_hf_repo_id("https://huggingface.co/owner/"))
         self.assertEqual(extract_hf_repo_id("https://huggingface.co/owner/repo.git"), "owner/repo.git")
 
+    def test_header_larger_than_first_buffer_step_grows_buffer(self) -> None:
+        from gguf_run import gguf_meta
+
+        tokens = [f"tok{i:05d}-xxxxxxxxxxxx".encode() for i in range(60000)]
+        # Build a synthetic large string array (~1.8 MB) before wanted keys.
+        entries: list[bytes] = []
+        entries.append(_pack_gguf_str("general.architecture"))
+        entries.append(struct.pack("<I", 8) + _pack_gguf_str("llama"))
+        entries.append(_pack_gguf_str("tokenizer.ggml.tokens"))
+        token_blob = b"".join(
+            struct.pack("<Q", len(tok)) + tok for tok in tokens
+        )
+        entries.append(struct.pack("<I", 9) + struct.pack("<I", 8) + struct.pack("<Q", len(tokens)) + token_blob)
+        entries.append(_pack_gguf_str("general.name"))
+        entries.append(struct.pack("<I", 8) + _pack_gguf_str("After Huge Array"))
+        entries.append(_pack_gguf_str("llama.block_count"))
+        entries.append(struct.pack("<I", 4) + struct.pack("<I", 28))
+        payload = (
+            b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", len(entries) // 2)
+            + b"".join(entries)
+        )
+        self.assertGreater(len(payload), gguf_meta._HEADER_BUFFER_STEPS[0])
+        path = self.tmp_dir / "big_header.gguf"
+        path.write_bytes(payload)
+        meta = read_gguf_metadata(path)
+        self.assertTrue(meta.header_parsed)
+        self.assertEqual(meta.architecture, "llama")
+        self.assertEqual(meta.display_name, "After Huge Array")
+        self.assertEqual(meta.block_count, 28)
+
+        # A truncated large header stops at the buffer it has and does not crash.
+        short_path = self.tmp_dir / "big_header_trunc.gguf"
+        short_path.write_bytes(payload[: len(payload) - 12])
+        meta_short = read_gguf_metadata(short_path)
+        self.assertEqual(meta_short.architecture, "llama")
+
+    def test_memory_cursor_semantics_and_budget(self) -> None:
+        from gguf_run import gguf_meta
+
+        cursor = gguf_meta._MemoryCursor(b"0123456789")
+        self.assertEqual(cursor.read(3), b"012")
+        self.assertEqual(cursor.tell(), 3)
+        self.assertEqual(cursor.seek(2, 1), 5)
+        self.assertEqual(cursor.read(), b"56789")
+        self.assertEqual(cursor.seek(0, 2), 10)
+        self.assertEqual(cursor.seek(-3, 2), 7)
+        self.assertEqual(cursor.read(2), b"78")
+
+        # skip_string_array advances correctly and honors the element budget.
+        strings = struct.pack("<Q", 2) + b"ab" + struct.pack("<Q", 3) + b"xyz" + b"TAIL"
+        cur2 = gguf_meta._MemoryCursor(strings)
+        budget = gguf_meta._HeaderBudget()
+        cur2.skip_string_array(2, budget)
+        self.assertEqual(cur2.tell(), len(strings) - 4)
+        self.assertEqual(cur2.read(), b"TAIL")
+        self.assertEqual(budget.skip_bytes, 5)
+        self.assertEqual(budget.elements, 2)
+        cur3 = gguf_meta._MemoryCursor(struct.pack("<Q", 500) + b"x" * 500)
+        with self.assertRaises(EOFError):
+            cur3.skip_string_array(2, gguf_meta._HeaderBudget())
+
 
 if __name__ == "__main__":
     unittest.main()
