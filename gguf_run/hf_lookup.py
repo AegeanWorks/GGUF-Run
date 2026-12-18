@@ -25,6 +25,7 @@ MAX_HTTP_RESPONSE_BYTES = 512 * 1024  # 512 KiB safety cap
 DEFAULT_TIMEOUT_SECONDS = 1.5
 MAX_UNCACHED_LOOKUPS_PER_RUN = 6
 MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024
+MAX_CACHE_ENTRIES = 4096
 ENRICH_DEADLINE_GRACE_SECONDS = 0.5
 _CACHE_WRITE_LOCK = threading.Lock()
 _HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
@@ -58,6 +59,22 @@ def _load_cache(cache_path: Path) -> dict[str, dict[str, Any]]:
     except (OSError, json.JSONDecodeError, UnicodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _trim_cache(cache: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Keep the newest entries within the entry-count and serialized-size caps."""
+    while len(cache) > MAX_CACHE_ENTRIES:
+        cache.pop(next(iter(cache)), None)
+    while cache:
+        try:
+            encoded = (json.dumps(cache, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        except (TypeError, ValueError):
+            cache.clear()
+            break
+        if len(encoded) <= MAX_CACHE_FILE_BYTES:
+            break
+        cache.pop(next(iter(cache)), None)
+    return cache
 
 
 def _clean_search_query(meta: GgufMetadata) -> Optional[str]:
@@ -243,14 +260,24 @@ def enrich_models_with_hf(
             # (ThreadPoolExecutor's context manager joins every thread).
             deadline = time.monotonic() + timeout + ENRICH_DEADLINE_GRACE_SECONDS
             try:
-                future_map = {
+                key_to_future = {
                     key: pool.submit(fetch_hf_model_info, meta, timeout=timeout)
                     for key, meta in to_fetch.items()
                 }
-                for key, fut in future_map.items():
-                    remaining = max(0.0, deadline - time.monotonic())
+                # Wait for any completed futures instead of joining them in
+                # submission order: one slow lookup used to discard results
+                # that had already succeeded, forcing a retry on the next run.
+                done, not_done = concurrent.futures.wait(
+                    key_to_future.values(),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+                for fut in not_done:
+                    fut.cancel()
+                for key, fut in key_to_future.items():
+                    if fut not in done:
+                        continue
                     try:
-                        info = fut.result(timeout=remaining)
+                        info = fut.result()
                     except FetchError:
                         # Transient outage: leave the key uncached so the next
                         # run retries instead of remembering "not found".
@@ -281,7 +308,10 @@ def enrich_models_with_hf(
                 try:
                     with _CACHE_WRITE_LOCK:
                         merged = _load_cache(target_cache)
-                        merged.update(fetched_entries)
+                        for key, entry in fetched_entries.items():
+                            merged.pop(key, None)
+                            merged[key] = entry
+                        _trim_cache(merged)
                         write_json_atomic(target_cache, merged)
                 except OSError:
                     pass

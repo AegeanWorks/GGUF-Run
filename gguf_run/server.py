@@ -188,28 +188,102 @@ def _load_state(state_path: Path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def _windows_pid_running_ctypes(pid: int, *, require_llama_server: bool) -> Optional[bool]:
+    """Fast Windows liveness/identity probe via kernel32.
+
+    `tasklist` takes ~140 ms per probe, which burned CPU on every status poll
+    and stop-loop tick; OpenProcess + GetExitCodeProcess + (for the identity
+    check) QueryFullProcessImageNameW is microseconds. Returns None when the
+    API cannot answer on this host, so the caller falls back to `tasklist`.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return None
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        get_exit_code = kernel32.GetExitCodeProcess
+        get_exit_code.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        get_exit_code.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+        handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == ERROR_ACCESS_DENIED:
+                # Process exists but belongs to another security context; its
+                # image name cannot be verified.
+                return False if require_llama_server else True
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not get_exit_code(handle, ctypes.byref(code)):
+                return None
+            if code.value != STILL_ACTIVE:
+                return False
+            if not require_llama_server:
+                return True
+            query_name = getattr(kernel32, "QueryFullProcessImageNameW", None)
+            if query_name is None:
+                return None
+            query_name.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            query_name.restype = wintypes.BOOL
+            capacity = wintypes.DWORD(1024)
+            name_buffer = ctypes.create_unicode_buffer(1024)
+            if not query_name(handle, 0, name_buffer, ctypes.byref(capacity)):
+                return None
+            return "llama-server" in name_buffer.value.lower()
+        finally:
+            close_handle(handle)
+    except Exception:
+        return None
+
+
+def _windows_pid_running_tasklist(pid: int, *, require_llama_server: bool) -> bool:
+    """Fallback Windows PID probe using `tasklist` CSV output."""
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3.0,
+            check=False,
+        )
+        for row in csv.reader(io.StringIO(proc.stdout or "")):
+            if len(row) >= 2 and row[1].strip() == str(pid):
+                if not require_llama_server:
+                    return True
+                return "llama-server" in row[0].strip().lower()
+        return False
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _is_pid_running(pid: int, *, require_llama_server: bool = False) -> bool:
     if isinstance(pid, bool) or pid <= 0:
         return False
     if platform.system().lower() == "windows":
-        try:
-            proc = subprocess.run(
-                ["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {pid}"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=3.0,
-                check=False,
-            )
-            for row in csv.reader(io.StringIO(proc.stdout or "")):
-                if len(row) >= 2 and row[1].strip() == str(pid):
-                    if not require_llama_server:
-                        return True
-                    return "llama-server" in row[0].strip().lower()
-            return False
-        except (OSError, subprocess.TimeoutExpired):
-            return False
+        fast = _windows_pid_running_ctypes(pid, require_llama_server=require_llama_server)
+        if fast is not None:
+            return fast
+        return _windows_pid_running_tasklist(pid, require_llama_server=require_llama_server)
     try:
         os.kill(pid, 0)
     except OSError:

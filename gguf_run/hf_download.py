@@ -329,16 +329,48 @@ def _open_part_for_write(part_path: Path, *, append: bool):
             os.close(fd)
 
 
+_LOCK_HEARTBEAT_SECONDS = 30.0
+_LOCK_STALE_SECONDS = 24 * 3600
+
+
+def _lock_owner_pid(lock_path: Path) -> Optional[int]:
+    try:
+        raw = lock_path.read_text(encoding="utf-8", errors="replace").strip()
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    pid = data.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        return pid
+    return None
+
+
+def _pid_is_running(pid: int) -> bool:
+    from gguf_run.server import _is_pid_running
+
+    return _is_pid_running(pid, require_llama_server=False)
+
+
 @contextlib.contextmanager
 def _download_lock(final_path: Path):
-    """Serialize downloads of the same target across processes with an exclusive lock file."""
+    """Serialize downloads of the same target across processes with an exclusive lock file.
+
+    The lock records its owner PID and is heartbeated during transfer. A lock
+    is stolen when its owner is known dead; an old lock with an unreadable or
+    payload-less owner falls back to the 24 h stale window.
+    """
     lock_path = final_path.with_name(f".{final_path.name}.lock")
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     acquired = False
-    for _attempt in range(2):
+    for _attempt in range(3):
         try:
             fd = os.open(str(lock_path), flags, 0o600)
-            os.close(fd)
+            try:
+                os.write(fd, json.dumps({"pid": os.getpid()}).encode("utf-8"))
+            finally:
+                os.close(fd)
             acquired = True
             break
         except FileExistsError:
@@ -346,7 +378,13 @@ def _download_lock(final_path: Path):
                 age = time.time() - lock_path.stat().st_mtime
             except OSError:
                 age = 0.0
-            if age > 24 * 3600:
+            owner_pid = _lock_owner_pid(lock_path)
+            stale = False
+            if owner_pid is not None:
+                stale = not _pid_is_running(owner_pid)
+            elif age > _LOCK_STALE_SECONDS:
+                stale = True
+            if stale:
                 try:
                     lock_path.unlink()
                 except OSError:
@@ -361,8 +399,15 @@ def _download_lock(final_path: Path):
             raise RuntimeError(f"Could not create download lock {lock_path}: {exc}") from exc
     if not acquired:
         raise RuntimeError(f"Could not acquire download lock {lock_path}. Fix: delete it and retry.")
+
+    def heartbeat() -> None:
+        try:
+            os.utime(lock_path, None)
+        except OSError:
+            pass
+
     try:
-        yield
+        yield heartbeat
     finally:
         try:
             lock_path.unlink()
@@ -399,7 +444,7 @@ def download_hf_gguf_file(
     local_name = rel_name.replace("/", "__")
     target_dir = dest_dir.expanduser()
     target_dir.mkdir(parents=True, exist_ok=True)
-    with _download_lock(target_dir / local_name):
+    with _download_lock(target_dir / local_name) as heartbeat:
         return _download_hf_gguf_file_locked(
             repo_id,
             filename,
@@ -410,6 +455,7 @@ def download_hf_gguf_file(
             expected_size=expected_size,
             expected_sha256=expected_sha256,
             cancel=cancel,
+            heartbeat=heartbeat,
         )
 
 
@@ -424,6 +470,7 @@ def _download_hf_gguf_file_locked(
     expected_size: Optional[int] = None,
     expected_sha256: Optional[str] = None,
     cancel: Optional[Callable[[], bool]] = None,
+    heartbeat: Optional[Callable[[], None]] = None,
 ) -> Path:
     repo = parse_repo_id(repo_id)
     rel_name = _validate_filename(filename)
@@ -486,19 +533,6 @@ def _download_hf_gguf_file_locked(
     url = f"{HF_BASE}/{quoted_repo}/resolve/main/{quoted_file}"
 
     hasher = hashlib.sha256() if expected_sha is not None else None
-    if existing > 0 and hasher is not None:
-        try:
-            _ensure_part_safe(part_path)
-            with part_path.open("rb") as prefix:
-                while True:
-                    block = prefix.read(DOWNLOAD_CHUNK_BYTES)
-                    if not block:
-                        break
-                    hasher.update(block)
-        except OSError:
-            _discard_part(part_path, sidecar)
-            existing = 0
-            hasher = hashlib.sha256() if expected_sha is not None else None
 
     attempt = 0
     while True:
@@ -540,6 +574,29 @@ def _download_hf_gguf_file_locked(
                             f"remote size {range_total} differs from repository listing {expected_size}"
                         )
                     mode = "ab" if existing > 0 else "wb"
+                    if mode == "ab" and hasher is not None:
+                        try:
+                            _ensure_part_safe(part_path)
+                            prefix_bytes = 0
+                            with part_path.open("rb") as prefix:
+                                while True:
+                                    if cancel is not None and cancel():
+                                        raise DownloadCancelled(
+                                            f"Download cancelled: {rel_name}. Partial file kept at {part_path}; rerun to resume."
+                                        )
+                                    block = prefix.read(DOWNLOAD_CHUNK_BYTES)
+                                    if not block:
+                                        break
+                                    hasher.update(block)
+                                    prefix_bytes += len(block)
+                            if prefix_bytes != existing:
+                                raise _RestartTransfer(
+                                    f"partial file size changed from {existing} to {prefix_bytes}"
+                                )
+                        except OSError as exc:
+                            raise _RestartTransfer(
+                                f"could not read partial file prefix: {exc}"
+                            ) from exc
                 else:
                     raise RuntimeError(f"Hugging Face returned HTTP {status} for {rel_name}. Fix: retry.")
                 length_header = resp.headers.get("Content-Length")
@@ -553,6 +610,9 @@ def _download_hf_gguf_file_locked(
                 if total is None and expected_size is not None:
                     total = expected_size
                 downloaded = existing if mode == "ab" else 0
+                last_heartbeat = time.monotonic()
+                if heartbeat is not None:
+                    heartbeat()
                 with _open_part_for_write(part_path, append=(mode == "ab")) as out:
                     while True:
                         if cancel is not None and cancel():
@@ -566,6 +626,11 @@ def _download_hf_gguf_file_locked(
                         if hasher is not None:
                             hasher.update(chunk)
                         downloaded += len(chunk)
+                        if heartbeat is not None:
+                            now = time.monotonic()
+                            if now - last_heartbeat >= _LOCK_HEARTBEAT_SECONDS:
+                                heartbeat()
+                                last_heartbeat = now
                         if progress is not None:
                             progress(downloaded, total)
                     out.flush()

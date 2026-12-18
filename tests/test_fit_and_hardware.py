@@ -25,6 +25,10 @@ from gguf_run.hardware import (
 
 
 class TestFitAndHardware(unittest.TestCase):
+    def setUp(self) -> None:
+        hardware._clear_hardware_cache()
+        self.addCleanup(hardware._clear_hardware_cache)
+
     def _sample_meta(self, size_gb: float = 4.5, sliding_window: int | None = None) -> GgufMetadata:
         return GgufMetadata(
             path=Path("sample.gguf"),
@@ -167,6 +171,7 @@ class TestFitAndHardware(unittest.TestCase):
             self.assertIsNone(_detect_vram_rocm_smi())
 
     def test_detect_hardware_fallback_chain(self) -> None:
+        hardware._clear_hardware_cache()
         with (
             patch("gguf_run.hardware.platform.system", return_value="Linux"),
             patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
@@ -180,6 +185,7 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(hw.gpu_name, "NV")
         rocm.assert_not_called()
 
+        hardware._clear_hardware_cache()
         with (
             patch("gguf_run.hardware.platform.system", return_value="Linux"),
             patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
@@ -190,6 +196,7 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(hw_rocm.vram_source, "rocm-smi")
         self.assertEqual(hw_rocm.gpu_name, "AMD")
 
+        hardware._clear_hardware_cache()
         with (
             patch("gguf_run.hardware.platform.system", return_value="Linux"),
             patch("gguf_run.hardware._detect_ram_linux", return_value=(32.0, 24.0)),
@@ -201,6 +208,7 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(hw_none.total_vram_gb, 0.0)
         self.assertIsNone(hw_none.gpu_name)
 
+        hardware._clear_hardware_cache()
         with tempfile.TemporaryDirectory() as tmp:
             llama = Path(tmp) / "llama-server"
             llama.write_bytes(b"exe")
@@ -217,6 +225,7 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertIn("--list-devices", capture.call_args[0][0])
 
     def test_detect_hardware_apple_unified_memory(self) -> None:
+        hardware._clear_hardware_cache()
         with (
             patch("gguf_run.hardware.platform.system", return_value="Darwin"),
             patch("gguf_run.hardware.platform.machine", return_value="arm64"),
@@ -334,6 +343,7 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertIsNone(hardware._parse_system_profiler_vram("no vram lines"))
         self.assertIsNone(hardware._parse_system_profiler_vram("  VRAM (Total): 0 MB\n"))
 
+        hardware._clear_hardware_cache()
         with (
             patch("gguf_run.hardware.platform.system", return_value="darwin"),
             patch("gguf_run.hardware.platform.machine", return_value="x86_64"),
@@ -347,6 +357,21 @@ class TestFitAndHardware(unittest.TestCase):
         self.assertEqual(hw.gpu_name, "AMD Radeon Pro 5500M")
         self.assertAlmostEqual(hw.total_vram_gb, 4.0, places=2)
         self.assertFalse(hw.unified_memory)
+
+    def test_detect_hardware_caches_snapshot_within_ttl(self) -> None:
+        with (
+            patch("gguf_run.hardware.platform.system", return_value="Linux"),
+            patch("gguf_run.hardware._detect_ram_linux", return_value=(16.0, 8.0)) as ram,
+            patch("gguf_run.hardware._detect_vram_nvidia_smi", return_value=None),
+            patch("gguf_run.hardware._detect_vram_rocm_smi", return_value=None),
+        ):
+            first = detect_hardware(None)
+            second = detect_hardware(None)
+            self.assertIs(first, second)
+            self.assertEqual(ram.call_count, 1)
+            forced = detect_hardware(None, force_refresh=True)
+            self.assertEqual(ram.call_count, 2)
+            self.assertEqual(forced.total_ram_gb, first.total_ram_gb)
 
 
 if __name__ == "__main__":

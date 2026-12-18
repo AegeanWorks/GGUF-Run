@@ -308,6 +308,96 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
             handle.truncate(MAX_CACHE_FILE_BYTES + 1)
         self.assertEqual(_load_cache(big), {})
 
+    def test_completed_lookup_is_cached_when_another_lookup_stalls(self) -> None:
+        import threading
+
+        release = threading.Event()
+        slow_meta = GgufMetadata(
+            path=self.tmp_dir / "slow.gguf",
+            file_size_bytes=1,
+            display_name="Slow Model",
+            hf_repo="org/slow",
+        )
+        fast_meta = GgufMetadata(
+            path=self.tmp_dir / "fast.gguf",
+            file_size_bytes=1,
+            display_name="Fast Model",
+            hf_repo="org/fast",
+        )
+
+        def fake_fetch(meta, timeout=1.5):
+            if meta.hf_repo == "org/slow":
+                release.wait(3.0)
+                return None
+            return HfModelInfo(repo_id="org/fast", model_type="chat")
+
+        cache_file = self.tmp_dir / "deadline_cache.json"
+        try:
+            with (
+                patch("gguf_run.hf_lookup.fetch_hf_model_info", side_effect=fake_fetch),
+                patch("gguf_run.hf_lookup.ENRICH_DEADLINE_GRACE_SECONDS", 0.01),
+            ):
+                result = enrich_models_with_hf(
+                    [slow_meta, fast_meta],
+                    enabled=True,
+                    cache_path=cache_file,
+                    timeout=0.02,
+                )
+        finally:
+            release.set()
+        self.assertEqual(result[1].hf_repo, "org/fast")
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        self.assertIn("repo:org/fast", cached)
+        self.assertNotIn("repo:org/slow", cached)
+
+    def test_cache_write_trims_oldest_entries_and_size(self) -> None:
+        cache_file = self.tmp_dir / "trim_cache.json"
+        seed = {f"q:old{i}": {"not_found": True} for i in range(3)}
+        cache_file.write_text(json.dumps(seed), encoding="utf-8")
+        meta = GgufMetadata(
+            path=self.tmp_dir / "fresh.gguf",
+            file_size_bytes=1,
+            display_name="Fresh Model",
+            hf_repo="org/fresh",
+        )
+        fake_info = HfModelInfo(repo_id="org/fresh", model_type="chat")
+        with (
+            patch("gguf_run.hf_lookup.fetch_hf_model_info", return_value=fake_info),
+            patch("gguf_run.hf_lookup.MAX_CACHE_ENTRIES", 3),
+        ):
+            enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        self.assertIn("repo:org/fresh", data)
+        self.assertLessEqual(len(data), 3)
+        self.assertNotIn("q:old0", data)
+
+        size_file = self.tmp_dir / "size_cache.json"
+        metas = [
+            GgufMetadata(
+                path=self.tmp_dir / f"m{i}.gguf",
+                file_size_bytes=1,
+                display_name=f"Size Model {i}",
+                hf_repo=f"org/model-{i}-with-a-long-name",
+            )
+            for i in range(3)
+        ]
+        def fake_fetch(meta, timeout=1.5):
+            index = meta.hf_repo.rsplit("-", 1)[-1]
+            return HfModelInfo(
+                repo_id=meta.hf_repo,
+                model_type="chat",
+                tags=("gguf", "text-generation", f"tag{index}"),
+            )
+
+        with (
+            patch("gguf_run.hf_lookup.fetch_hf_model_info", side_effect=fake_fetch),
+            patch("gguf_run.hf_lookup.MAX_CACHE_FILE_BYTES", 500),
+        ):
+            enrich_models_with_hf(metas, enabled=True, cache_path=size_file)
+        raw_size = size_file.stat().st_size
+        self.assertLessEqual(raw_size, 500)
+        self.assertIn("repo:org/model-2-with-a-long-name", json.loads(size_file.read_text(encoding="utf-8")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ _METADATA_CACHE_LOCK = threading.Lock()
 _METADATA_CACHE_LIMIT = 4096
 _HEADER_WORKERS = 8
 _SUGGEST_SCAN_BUDGET = 2000
+_SUGGEST_ENTRY_BUDGET = 50_000
 
 
 def _binary_name() -> str:
@@ -119,10 +120,15 @@ def is_runnable_gguf(path: Path) -> bool:
     return True
 
 
-def _iter_gguf_files(directory: Path, max_files: Optional[int] = None) -> Iterable[Path]:
+def _iter_gguf_files(
+    directory: Path,
+    max_files: Optional[int] = None,
+    max_entries: Optional[int] = None,
+) -> Iterable[Path]:
     """Walk directory and all subfolders (following symlinks safely) for .gguf files."""
     visited_dirs: set[Path] = set()
     seen_files = 0
+    seen_entries = 0
     for root, dirnames, filenames in os.walk(directory, followlinks=True):
         root_path = Path(root)
         try:
@@ -133,8 +139,14 @@ def _iter_gguf_files(directory: Path, max_files: Optional[int] = None) -> Iterab
             dirnames[:] = []
             continue
         visited_dirs.add(resolved_dir)
+        seen_entries += len(dirnames) + 1
+        if max_entries is not None and seen_entries > max_entries:
+            return
         dirnames.sort()
         for fname in sorted(filenames):
+            seen_entries += 1
+            if max_entries is not None and seen_entries > max_entries:
+                return
             if fname.lower().endswith(".gguf"):
                 yield root_path / fname
                 seen_files += 1
@@ -173,8 +185,11 @@ def _read_metadata_cached(path: Path) -> GgufMetadata:
             return _fallback_metadata(path)
     with _METADATA_CACHE_LOCK:
         cached = _METADATA_CACHE.get(key)
-    if cached is not None:
-        return cached
+        if cached is not None:
+            # Refresh recency so hot entries survive partial eviction.
+            del _METADATA_CACHE[key]
+            _METADATA_CACHE[key] = cached
+            return cached
     try:
         meta = read_gguf_metadata(path)
     except Exception:
@@ -182,8 +197,13 @@ def _read_metadata_cached(path: Path) -> GgufMetadata:
         # must not abort the whole scan.
         return _fallback_metadata(path)
     with _METADATA_CACHE_LOCK:
-        if len(_METADATA_CACHE) >= _METADATA_CACHE_LIMIT:
-            _METADATA_CACHE.clear()
+        if key not in _METADATA_CACHE and len(_METADATA_CACHE) >= _METADATA_CACHE_LIMIT:
+            # Drop the oldest quarter instead of clearing every entry: with a
+            # large library one new/changed model must not force reparsing all.
+            drop = max(1, _METADATA_CACHE_LIMIT // 4)
+            for old_key in list(_METADATA_CACHE.keys())[:drop]:
+                _METADATA_CACHE.pop(old_key, None)
+        _METADATA_CACHE.pop(key, None)
         _METADATA_CACHE[key] = meta
     return meta
 
@@ -245,7 +265,11 @@ def suggest_model_dirs() -> list[Path]:
             if recursive:
                 has_any = any(
                     is_runnable_gguf(p)
-                    for p in _iter_gguf_files(folder, max_files=_SUGGEST_SCAN_BUDGET)
+                    for p in _iter_gguf_files(
+                        folder,
+                        max_files=_SUGGEST_SCAN_BUDGET,
+                        max_entries=_SUGGEST_ENTRY_BUDGET,
+                    )
                 )
             else:
                 has_any = any(

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -631,6 +632,81 @@ class TestHfDownload(unittest.TestCase):
                 part.unlink(missing_ok=True)
         self.assertFalse(lock.exists())
         self.assertFalse(final.exists())
+
+    def test_resume_prefix_is_hashed_only_after_206(self) -> None:
+        import hashlib
+
+        prefix = b"GGUF-part1"
+        full = prefix + b"-part2"
+        sha = hashlib.sha256(full).hexdigest()
+        part = self.tmp_dir / ".m.gguf.part"
+        part.write_bytes(prefix)
+        (self.tmp_dir / ".m.gguf.part.json").write_text(
+            json.dumps({"repo": "org/repo", "file": "m.gguf", "size": len(full), "sha256": sha}),
+            encoding="utf-8",
+        )
+        prefix_reads_at_request: list[int] = []
+        real_open = Path.open
+
+        def spy_open(path_self, mode="r", *args, **kwargs):
+            if path_self == part and "r" in mode:
+                prefix_reads_at_request.append(1)
+            return real_open(path_self, mode, *args, **kwargs)
+
+        @contextlib.contextmanager
+        def fake_open(url, timeout, headers=None):
+            prefix_reads_at_request.append(0)
+            yield _FakeResponse(full, status=200)
+
+        with (
+            patch.object(Path, "open", spy_open),
+            patch("gguf_run.hf_download._http_open", side_effect=fake_open),
+        ):
+            path = hf_download.download_hf_gguf_file(
+                "org/repo",
+                "m.gguf",
+                self.tmp_dir,
+                expected_size=len(full),
+                expected_sha256=sha,
+            )
+        self.assertEqual(path.read_bytes(), full)
+        # The first marker is from fake_open: no prefix read happened before
+        # the request; a 200 response then discards/restarts from byte zero.
+        self.assertEqual(prefix_reads_at_request[0], 0)
+
+    def test_download_lock_pid_heartbeat_and_stale_handling(self) -> None:
+        dest = self.tmp_dir / "locks"
+        dest.mkdir()
+        final = dest / "m.gguf"
+        lock = dest / ".m.gguf.lock"
+        with hf_download._download_lock(final) as heartbeat:
+            payload = json.loads(lock.read_text(encoding="utf-8"))
+            self.assertEqual(payload["pid"], os.getpid())
+            old = time.time() - 120
+            os.utime(lock, (old, old))
+            heartbeat()
+            self.assertGreater(lock.stat().st_mtime, old + 60)
+        self.assertFalse(lock.exists())
+
+        # A lock whose owner PID is dead is reclaimed immediately.
+        lock.write_text(json.dumps({"pid": 999999999}), encoding="utf-8")
+        with patch("gguf_run.hf_download._pid_is_running", return_value=False):
+            with hf_download._download_lock(final):
+                self.assertEqual(
+                    json.loads(lock.read_text(encoding="utf-8"))["pid"], os.getpid()
+                )
+        self.assertFalse(lock.exists())
+
+        # A live owner's old lock is still respected despite the 24 h age rule.
+        lock.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        old = time.time() - 48 * 3600
+        os.utime(lock, (old, old))
+        with patch("gguf_run.hf_download._pid_is_running", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "Another download appears to be writing"):
+                with hf_download._download_lock(final):
+                    pass
+        self.assertTrue(lock.exists())
+        lock.unlink()
 
     def test_sidecar_oversized_is_treated_as_missing(self) -> None:
         from gguf_run.hf_download import MAX_SIDECAR_BYTES

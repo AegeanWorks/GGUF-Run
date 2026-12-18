@@ -7,10 +7,10 @@
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `28`
-- **Total Classes**: `30`
-- **Total Top-Level Functions**: `183`
-- **Total Class Methods**: `243`
-- **Total Source Lines**: `14609`
+- **Total Classes**: `31`
+- **Total Top-Level Functions**: `190`
+- **Total Class Methods**: `259`
+- **Total Source Lines**: `15233`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`28` module(s))
@@ -125,14 +125,14 @@
 ### [`gguf_run/discovery.py`](gguf_run/discovery.py)
 > *Auto-discovery for llama-server binaries and local GGUF model files.*
 
-**Size**: `259` lines
+**Size**: `283` lines
 
 **Functions:**
 - `def _binary_name()`
 - `def _backend_priority(path)` - *Rank GPU-accelerated llama-server builds above CPU-only builds, then newest version.*
 - `def find_llama_server(configured_path)` - *Locate the best available llama-server executable on this machine.*
 - `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or incomplete/secondary shard).*
-- `def _iter_gguf_files(directory, max_files)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
+- `def _iter_gguf_files(directory, max_files, max_entries)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
 - `def clear_metadata_cache()`
 - `def _fallback_metadata(path)` - *Best-effort metadata for a file that could not be read (permission, TOCTOU).*
 - `def _read_metadata_cached(path)`
@@ -160,7 +160,7 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `634` lines
+**Size**: `693` lines
 
 **Classes:**
 - `class _MemoryCursor` - *Minimal read-only file-like cursor over an in-memory header buffer.*
@@ -168,6 +168,7 @@
   - Method `.read(size)`
   - Method `.tell()`
   - Method `.seek(offset, whence)`
+  - Method `.replace_data(data)` - *Swap in a (possibly larger) buffer, keeping the cursor position.*
   - Method `.skip_string_array(count, budget)` - *Advance past `count` length-prefixed strings in one tight loop.*
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
   - Property `.file_size_gb`
@@ -178,6 +179,9 @@
   - Method `.skip(count)`
   - Method `.keep(count)`
   - Method `.element()`
+- `class _HeaderParser` - *Resumable in-memory GGUF KV header parser.*
+  - Method `.__init__()`
+  - Method `.feed(buffer)`
 
 **Functions:**
 - `def extract_hf_repo_id(url)` - *Extract 'owner/repo' from a Hugging Face URL if present.*
@@ -192,7 +196,7 @@
 - `def _is_wanted_key(key)`
 - `def _infer_quant_from_filename(path)`
 - `def _as_int(value)`
-- `def _scan_kv_header(buffer)` - *Parse KV entries from a header buffer.*
+- `def _scan_kv_header(buffer)` - *One-shot parse of a header buffer (kept for callers/tests).*
 - `def read_gguf_metadata(path)` - *Read GGUF header metadata with safe fallback to filename/size heuristics.*
 
 ---
@@ -200,7 +204,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2887` lines
+**Size**: `2893` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -229,12 +233,13 @@
 ### [`gguf_run/hardware.py`](gguf_run/hardware.py)
 > *Cross-platform system RAM and GPU VRAM hardware detection.*
 
-**Size**: `298` lines
+**Size**: `337` lines
 
 **Classes:**
 - `class HardwareInfo` - *Snapshot of host memory and GPU VRAM available for local inference.*
 
 **Functions:**
+- `def _clear_hardware_cache()`
 - `def _to_gb(value, unit)`
 - `def parse_llama_list_devices(output)` - *Parse `llama-server --list-devices` output and return the largest GPU.*
 - `def _run_capture(argv, timeout)`
@@ -245,14 +250,15 @@
 - `def _detect_vram_rocm_smi()` - *Fallback GPU VRAM probe for AMD ROCm hosts via rocm-smi.*
 - `def _parse_system_profiler_vram(output)` - *Parse `system_profiler SPDisplaysDataType` VRAM lines, keeping the largest GPU.*
 - `def _detect_vram_macos_displays()` - *Best-effort VRAM probe for Intel/discrete GPUs on macOS via system_profiler.*
-- `def detect_hardware(llama_server_path)` - *Detect system RAM and GPU VRAM using the best available local probe.*
+- `def detect_hardware(llama_server_path, *, force_refresh)` - *Detect hardware once per process for ~60 s; rescans reuse the snapshot.*
+- `def _detect_hardware_uncached(llama_server_path, sys_name)` - *Detect system RAM and GPU VRAM using the best available local probe.*
 
 ---
 
 ### [`gguf_run/hf_download.py`](gguf_run/hf_download.py)
 > *Hugging Face Hub GGUF search and streaming download support.*
 
-**Size**: `688` lines
+**Size**: `753` lines
 
 **Classes:**
 - `class DownloadCancelled` - *Raised when a download is cancelled; the .part file is kept for resume.*
@@ -275,9 +281,11 @@
 - `def list_repo_gguf_files(repo_id, *, timeout)` - *Return all .gguf files in a Hugging Face repo with optional sizes and LFS hashes.*
 - `def _ensure_part_safe(part_path)` - *Reject symlinks, hard links and non-regular files at the `.part` path.*
 - `def _open_part_for_write(part_path, *, append)`
+- `def _lock_owner_pid(lock_path)`
+- `def _pid_is_running(pid)`
 - `def _download_lock(final_path)` - *Serialize downloads of the same target across processes with an exclusive lock file.*
 - `def download_hf_gguf_file(repo_id, filename, dest_dir, *, progress, timeout, resume, expected_size, expected_sha256, cancel)` - *Download one GGUF file from Hugging Face to dest_dir atomically.*
-- `def _download_hf_gguf_file_locked(repo_id, filename, dest_dir, *, progress, timeout, resume, expected_size, expected_sha256, cancel)`
+- `def _download_hf_gguf_file_locked(repo_id, filename, dest_dir, *, progress, timeout, resume, expected_size, expected_sha256, cancel, heartbeat)`
 - `def select_repo_gguf_files(files)` - *Return the unambiguous default set: the single GGUF or a complete shard set.*
 
 ---
@@ -285,7 +293,7 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `312` lines
+**Size**: `342` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
@@ -296,6 +304,7 @@
 **Functions:**
 - `def default_hf_cache_path()`
 - `def _load_cache(cache_path)`
+- `def _trim_cache(cache)` - *Keep the newest entries within the entry-count and serialized-size caps.*
 - `def _clean_search_query(meta)` - *Build a concise HF search query from a model name, skipping random hashes.*
 - `def _http_get_json(url, timeout)`
 - `def _is_relevant_search_hit(query, record)` - *Require meaningful token overlap between query and repo_id to prevent cache poisoning.*
@@ -309,7 +318,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `654` lines
+**Size**: `728` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -326,6 +335,8 @@
 - `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
 - `def list_server_models(host, port, timeout)` - *Best-effort GET /v1/models returning served model ids; empty on any failure.*
 - `def _load_state(state_path)`
+- `def _windows_pid_running_ctypes(pid, *, require_llama_server)` - *Fast Windows liveness/identity probe via kernel32.*
+- `def _windows_pid_running_tasklist(pid, *, require_llama_server)` - *Fallback Windows PID probe using `tasklist` CSV output.*
 - `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid, *, require_llama_server)` - *Terminate `pid` after re-verifying its identity; returns True when signaled.*
 - `def _wait_pid_exit(pid, timeout, *, require_llama_server)`
@@ -454,7 +465,7 @@
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `969` lines
+**Size**: `1003` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -479,6 +490,8 @@
   - Method `.test_find_llama_server_preference_and_ranking()`
   - Method `.test_suggest_model_dirs_recursive_vs_downloads_top_level()`
   - Method `.test_discovery_threadpool_and_metadata_cache()`
+  - Method `.test_metadata_cache_evicts_oldest_quarter_not_all()`
+  - Method `.test_suggest_model_dirs_walk_is_bounded_by_entries()`
   - Method `.test_strip_jsonc_block_comments_and_escaped_quotes()`
   - Method `.test_sync_opencode_config_error_matrix_and_write_failure()`
   - Method `.test_install_existing_provider_without_models_settings_and_noop()`
@@ -498,10 +511,11 @@
 ### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
 > *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
 
-**Size**: `353` lines
+**Size**: `378` lines
 
 **Classes:**
 - `class TestFitAndHardware`
+  - Method `.setUp()`
   - Method `._sample_meta(size_gb, sliding_window)`
   - Method `.test_exact_kv_cache_math_and_sliding_window()`
   - Method `.test_fit_verdicts()`
@@ -515,13 +529,14 @@
   - Method `.test_fit_exact_values_and_clamps()`
   - Method `.test_kv_cache_type_scales_estimate_and_fit()`
   - Method `.test_parse_system_profiler_vram_and_macos_fallback()`
+  - Method `.test_detect_hardware_caches_snapshot_within_ttl()`
 
 ---
 
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `360` lines
+**Size**: `431` lines
 
 **Classes:**
 - `class TestGgufMeta`
@@ -539,6 +554,9 @@
   - Method `.test_display_name_and_fallback_are_sanitized()`
   - Method `.test_extract_hf_repo_id_rejects_dot_segments()`
   - Method `.test_header_larger_than_first_buffer_step_grows_buffer()`
+  - Method `.test_truncated_or_malformed_preamble_is_not_header_parsed()`
+  - Method `.test_header_parser_resumes_across_feeds_without_double_budget()`
+  - Method `.test_header_parser_stops_on_malformed_value()`
   - Method `.test_memory_cursor_semantics_and_budget()`
 
 **Functions:**
@@ -587,7 +605,7 @@
 ### [`tests/test_hf_download.py`](tests/test_hf_download.py)
 > *Unit tests for Hugging Face GGUF search and download helpers.*
 
-**Size**: `713` lines
+**Size**: `789` lines
 
 **Classes:**
 - `class _FakeResponse`
@@ -626,6 +644,8 @@
   - Method `.test_parse_content_range_edges()`
   - Method `.test_hf_co_redirect_allowed_and_superscript_device_rejected()`
   - Method `.test_part_symlink_hardlink_and_lock_are_rejected()`
+  - Method `.test_resume_prefix_is_hashed_only_after_206()`
+  - Method `.test_download_lock_pid_heartbeat_and_stale_handling()`
   - Method `.test_sidecar_oversized_is_treated_as_missing()`
   - Method `.test_cli_download_cancelled_and_nontty_progress()`
   - Method `.test_cli_download_save_dir_persists_implicit_config_dest()`
@@ -635,7 +655,7 @@
 ### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
 > *Unit tests for model type classification and cached Hugging Face lookup.*
 
-**Size**: `313` lines
+**Size**: `403` lines
 
 **Classes:**
 - `class TestHfLookupAndModelTypes`
@@ -653,18 +673,22 @@
   - Method `.test_corrupt_cache_file_is_ignored()`
   - Method `.test_enrich_returns_within_bounded_wall_time_on_stalled_lookup()`
   - Method `.test_oversized_cache_file_is_ignored()`
+  - Method `.test_completed_lookup_is_cached_when_another_lookup_stalls()`
+  - Method `.test_cache_write_trims_oldest_entries_and_size()`
 
 ---
 
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `640` lines
+**Size**: `671` lines
 
 **Classes:**
 - `class TestServerLifecycle`
   - Method `.setUp()`
   - Method `.test_is_pid_running_windows_exact_csv_match()`
+  - Method `.test_is_pid_running_windows_prefers_ctypes_probe()`
+  - Method `.test_windows_ctypes_pid_probe_live_current_process()`
   - Method `.test_check_health_variants()`
   - Method `.test_start_server_validates_inputs_and_passes_extra_args()`
   - Method `.test_find_reserved_extra_arg_flags_managed_options()`

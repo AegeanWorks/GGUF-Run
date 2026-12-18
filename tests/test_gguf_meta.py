@@ -330,6 +330,77 @@ class TestGgufMeta(unittest.TestCase):
         meta_short = read_gguf_metadata(short_path)
         self.assertEqual(meta_short.architecture, "llama")
 
+    def test_truncated_or_malformed_preamble_is_not_header_parsed(self) -> None:
+        for size in (0, 4, 16, 20, 23):
+            path = self.tmp_dir / f"trunc_{size}.gguf"
+            path.write_bytes((b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", 0))[:size])
+            self.assertFalse(read_gguf_metadata(path).header_parsed, f"size={size}")
+
+        bad_magic = self.tmp_dir / "bad_magic.gguf"
+        bad_magic.write_bytes(b"NOPE" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", 0))
+        self.assertFalse(read_gguf_metadata(bad_magic).header_parsed)
+
+        bad_version = self.tmp_dir / "bad_version.gguf"
+        bad_version.write_bytes(b"GGUF" + struct.pack("<I", 9) + struct.pack("<Q", 0) + struct.pack("<Q", 0))
+        self.assertFalse(read_gguf_metadata(bad_version).header_parsed)
+
+        empty_header = self.tmp_dir / "empty_header.gguf"
+        empty_header.write_bytes(b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", 0))
+        self.assertTrue(read_gguf_metadata(empty_header).header_parsed)
+
+    def test_header_parser_resumes_across_feeds_without_double_budget(self) -> None:
+        from gguf_run import gguf_meta
+
+        tokens_array = struct.pack("<IQ", 8, 3) + _pack_gguf_str("aa") + _pack_gguf_str("bbb") + _pack_gguf_str("cccc")
+        payload = build_synthetic_gguf([
+            ("general.architecture", 8, _pack_gguf_str("llama")),
+            ("tokenizer.ggml.tokens", 9, tokens_array),
+            ("general.name", 8, _pack_gguf_str("Resumed Model")),
+            ("llama.block_count", 4, struct.pack("<I", 28)),
+        ])
+        cut = payload.index(b"general.name") + 5  # mid-entry, inside the next key
+        parser = gguf_meta._HeaderParser()
+        parser.feed(payload[:cut])
+        self.assertFalse(parser.completed)
+        self.assertFalse(parser.malformed)
+        self.assertEqual(parser.kv.get("general.architecture"), "llama")
+        self.assertNotIn("general.name", parser.kv)
+
+        parser.feed(payload)
+        self.assertTrue(parser.completed)
+        self.assertEqual(parser.kv.get("general.architecture"), "llama")
+        self.assertEqual(parser.kv.get("general.name"), "Resumed Model")
+        self.assertEqual(parser.kv.get("llama.block_count"), 28)
+        # The token array's elements were counted once, not per growth step.
+        self.assertEqual(parser.budget.elements, 3)
+
+    def test_header_parser_stops_on_malformed_value(self) -> None:
+        from gguf_run import gguf_meta
+
+        payload = build_synthetic_gguf([
+            ("general.architecture", 8, _pack_gguf_str("llama")),
+            ("bad.value", 99, b""),
+            ("general.name", 8, _pack_gguf_str("After Bad")),
+        ])
+        parser = gguf_meta._HeaderParser()
+        parser.feed(payload)
+        self.assertTrue(parser.malformed)
+        self.assertFalse(parser.completed)
+        self.assertTrue(parser.header_ok)
+        self.assertEqual(parser.kv.get("general.architecture"), "llama")
+        self.assertNotIn("general.name", parser.kv)
+
+        # Feeding a larger buffer after a format error must be a no-op.
+        parser.feed(payload + b"\x00" * 64)
+        self.assertNotIn("general.name", parser.kv)
+
+        path = self.tmp_dir / "malformed_value.gguf"
+        path.write_bytes(payload)
+        meta = read_gguf_metadata(path)
+        self.assertTrue(meta.header_parsed)
+        self.assertEqual(meta.architecture, "llama")
+        self.assertEqual(meta.display_name, "malformed_value")
+
     def test_memory_cursor_semantics_and_budget(self) -> None:
         from gguf_run import gguf_meta
 

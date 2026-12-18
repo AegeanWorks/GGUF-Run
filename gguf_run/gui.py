@@ -490,8 +490,14 @@ def launch_gui(
         finally:
             if not state["closing"] and _alive():
                 # Yield back to Tk after a full batch so a callback storm cannot
-                # freeze redraws; otherwise poll at the normal cadence.
-                delay = 10 if drained >= MAX_UI_CALLBACKS_PER_TICK else 30
+                # freeze redraws; poll quickly while work arrives and back off
+                # when the queue is idle so the app can actually sleep.
+                if drained >= MAX_UI_CALLBACKS_PER_TICK:
+                    delay = 10
+                elif drained > 0:
+                    delay = 30
+                else:
+                    delay = 150
                 try:
                     state["ui_poll_id"] = root.after(delay, _drain_ui_queue)
                 except tk.TclError:

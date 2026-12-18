@@ -1,17 +1,14 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797592405.42349,
-    "completed_head": "c3817f40444b304432ba33b89eb6e40dd745377f",
-    "completed_tree": "5785f1e013c82f76abe360de6afc441da6d9898b",
+    "active_phase": 4,
     "continuations": [],
     "last_phase": "phase 4",
-    "lease_until": 1797599599.83458,
+    "lease_until": 1797626141.5365,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "completed",
-    "task_id": "T28",
-    "updated_at": 1797592399.83458,
+    "status": "in_progress",
+    "task_id": "T29",
+    "updated_at": 1797618941.5365,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,41 +17,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (69 tests); GUI/TUI review fixes verified",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T22",
-      "timestamp": 1797576363.70745,
-      "timestamp_str": "2026-12-18 09:46:03",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T22' completed successfully.",
-      "head": "10f68f3d6681cbb0f0804910467177b410437de7",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T22",
-      "timestamp": 1797576365.47,
-      "timestamp_str": "2026-12-18 09:46:05"
-    },
     {
       "agent": "kilo:t3",
       "description": "[1/2] Apply server-lifetime, discovery/HF, download-integrity and CLI review fixes: PID-reuse guards, health no-proxy, taskkill exit wait, all-address port probe, -p reserved, defensive metadata scan, transient HF misses not cached, unknown-layer fit verdict, stream-aligned oversized strings, resume sidecar/Content-Range/416 restart/hash/size/GGUF-header verification, Windows-safe names, strict shards, CLI mode/frontend conflicts, gpu-layers/empty-flag validation, GUI stale-repo/cancel/progress/button lock",
@@ -403,6 +365,48 @@
       "task_id": "T28",
       "timestamp": 1797592405.42349,
       "timestamp_str": "2026-12-18 14:13:25"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "[1/3] Finish round-3 performance fixes: Windows ctypes PID probe, resumable GGUF header parser with append reads and malformed stop, cache eviction, HF deadline/cache trim, resume hashing after 206, adaptive GUI poll, suggestion walk entry cap, download lock heartbeat, hardware cache; cover with tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Faster status/stop on Windows, no repeated header reparsing, bounded malformed scans, correct truncated preamble reporting, cheaper large-library rescans, less wasted work in HF lookup/download and scans, and idle GUI polling.",
+        "mitigation": "Keep stdlib-only; use existing test isolation patterns; run full unit suite and AIKit check; verify live ctypes probe and header scan behavior.",
+        "risks": "contract: no user-visible API change; malformed GGUF headers now stop growth and return fallback on truncated preamble; dependency: none; concurrency: download lock heartbeat and metadata cache lock; state: hf cache trimmed to newest entries, hardware detection cache 60s, lock payload includes pid/timestamp",
+        "why": "Round-3 performance review and T26-T28 regression review found remaining per-probe/per-scan costs and a truncated-preamble regression; the prior session left the PID probe and header parser edits uncommitted and one unit test failing."
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "plan_digest": "f2e3348d48ad64a4a87f90d3c8ecc5c8f87ae6f1ba94866b62abab0d7558c107",
+      "status": "in_progress",
+      "task_id": "T29",
+      "timestamp": 1797616798.4093,
+      "timestamp_str": "2026-12-18 20:59:58",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
+    },
+    {
+      "agent": "kilo:t3",
+      "checklists": "passed",
+      "description": "[1/1] 6/6 AIKit gates passed (218 tests); round-3 performance fixes (ctypes PID probe 46us vs 92ms, resumable header parser, cache eviction, HF deadline/cache trim, post-206 resume hash, adaptive GUI poll, suggestion entry cap, lock heartbeat, hardware cache) verified",
+      "files_affected": [],
+      "phase": "phase 4",
+      "phase_num": 4,
+      "status": "in_progress",
+      "task_id": "T29",
+      "timestamp": 1797618941.5365,
+      "timestamp_str": "2026-12-18 21:35:41",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1

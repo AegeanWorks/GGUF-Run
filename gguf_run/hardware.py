@@ -7,6 +7,8 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import threading
+import time
 from typing import Optional
 
 
@@ -21,6 +23,16 @@ class HardwareInfo:
     gpu_name: Optional[str] = None
     unified_memory: bool = False
     vram_source: str = "none"
+
+
+_HARDWARE_CACHE_TTL_SECONDS = 60.0
+_HARDWARE_CACHE: dict[tuple[str, str, str], tuple[float, HardwareInfo]] = {}
+_HARDWARE_CACHE_LOCK = threading.Lock()
+
+
+def _clear_hardware_cache() -> None:
+    with _HARDWARE_CACHE_LOCK:
+        _HARDWARE_CACHE.clear()
 
 
 # Apple Silicon reports unified memory; Metal can use roughly 75% of RAM as GPU memory.
@@ -234,9 +246,36 @@ def _detect_vram_macos_displays() -> Optional[tuple[str, float, float]]:
     return _parse_system_profiler_vram(out)
 
 
-def detect_hardware(llama_server_path: Optional[Path] = None) -> HardwareInfo:
-    """Detect system RAM and GPU VRAM using the best available local probe."""
+def detect_hardware(
+    llama_server_path: Optional[Path] = None,
+    *,
+    force_refresh: bool = False,
+) -> HardwareInfo:
+    """Detect hardware once per process for ~60 s; rescans reuse the snapshot."""
     sys_name = platform.system().lower()
+    key = (
+        sys_name,
+        platform.machine().lower(),
+        str(llama_server_path) if llama_server_path else "",
+    )
+    now = time.monotonic()
+    if not force_refresh:
+        with _HARDWARE_CACHE_LOCK:
+            cached = _HARDWARE_CACHE.get(key)
+            if cached is not None and now - cached[0] < _HARDWARE_CACHE_TTL_SECONDS:
+                return cached[1]
+    info = _detect_hardware_uncached(llama_server_path, sys_name)
+    if info.total_ram_gb > 0.0 or info.total_vram_gb > 0.0:
+        with _HARDWARE_CACHE_LOCK:
+            _HARDWARE_CACHE[key] = (now, info)
+    return info
+
+
+def _detect_hardware_uncached(
+    llama_server_path: Optional[Path],
+    sys_name: str,
+) -> HardwareInfo:
+    """Detect system RAM and GPU VRAM using the best available local probe."""
     if sys_name == "windows":
         total_ram, free_ram = _detect_ram_windows()
     elif sys_name == "darwin":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 from pathlib import Path
 import socket
@@ -38,6 +39,7 @@ class TestServerLifecycle(unittest.TestCase):
         fake_proc = MagicMock(stdout=fake_csv, returncode=0)
         with (
             patch("gguf_run.server.platform.system", return_value="Windows"),
+            patch("gguf_run.server._windows_pid_running_ctypes", return_value=None),
             patch("gguf_run.server.subprocess.run", return_value=fake_proc),
         ):
             self.assertTrue(_is_pid_running(1234, require_llama_server=True))
@@ -48,10 +50,39 @@ class TestServerLifecycle(unittest.TestCase):
         other_csv = '"notepad.exe","1234","Console","1","4,000 K"\r\n'
         with (
             patch("gguf_run.server.platform.system", return_value="Windows"),
+            patch("gguf_run.server._windows_pid_running_ctypes", return_value=None),
             patch("gguf_run.server.subprocess.run", return_value=MagicMock(stdout=other_csv)),
         ):
             self.assertFalse(_is_pid_running(1234, require_llama_server=True))
             self.assertTrue(_is_pid_running(1234, require_llama_server=False))
+
+    def test_is_pid_running_windows_prefers_ctypes_probe(self) -> None:
+        with (
+            patch("gguf_run.server.platform.system", return_value="Windows"),
+            patch("gguf_run.server._windows_pid_running_ctypes", return_value=True),
+            patch("gguf_run.server.subprocess.run") as proc,
+        ):
+            self.assertTrue(_is_pid_running(1234, require_llama_server=False))
+            proc.assert_not_called()
+        with (
+            patch("gguf_run.server.platform.system", return_value="Windows"),
+            patch("gguf_run.server._windows_pid_running_ctypes", return_value=False),
+            patch("gguf_run.server.subprocess.run") as proc,
+        ):
+            self.assertFalse(_is_pid_running(1234, require_llama_server=True))
+            proc.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows ctypes probe")
+    def test_windows_ctypes_pid_probe_live_current_process(self) -> None:
+        self.assertTrue(
+            server_module._windows_pid_running_ctypes(os.getpid(), require_llama_server=False)
+        )
+        self.assertFalse(
+            server_module._windows_pid_running_ctypes(os.getpid(), require_llama_server=True)
+        )
+        self.assertFalse(
+            server_module._windows_pid_running_ctypes(0x7FFFFFF0, require_llama_server=False)
+        )
 
     def test_check_health_variants(self) -> None:
         ok_resp = MagicMock()

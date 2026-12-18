@@ -624,6 +624,40 @@ class TestDiscoveryConfigSync(unittest.TestCase):
             discover_gguf_models([self.tmp_dir])
             self.assertEqual([p.name for p in calls], [files[0].name])
 
+    def test_metadata_cache_evicts_oldest_quarter_not_all(self) -> None:
+        payload = build_synthetic_gguf([("general.name", 8, _pack_gguf_str("Model"))])
+        files = []
+        for index in range(5):
+            f = self.tmp_dir / f"c{index}.gguf"
+            f.write_bytes(payload)
+            files.append(f)
+        with patch("gguf_run.discovery._METADATA_CACHE_LIMIT", 4):
+            for f in files[:4]:
+                discovery._read_metadata_cached(f)
+            # Refresh c0 so it is no longer the oldest entry.
+            discovery._read_metadata_cached(files[0])
+            discovery._read_metadata_cached(files[4])
+            keys = [key[0] for key in discovery._METADATA_CACHE]
+        self.assertEqual(len(keys), 4)
+        self.assertIn(str(files[0]), keys)
+        self.assertIn(str(files[4]), keys)
+        self.assertNotIn(str(files[1]), keys)
+
+    def test_suggest_model_dirs_walk_is_bounded_by_entries(self) -> None:
+        home = self.tmp_dir / "suggest_home"
+        models = home / "AI-Models"
+        models.mkdir(parents=True)
+        for index in range(6):
+            (models / f"junk{index}.txt").write_text("x", encoding="utf-8")
+        (models / "z-model.gguf").write_bytes(b"GGUF")
+        with (
+            patch("gguf_run.discovery.Path.home", return_value=home),
+            patch("gguf_run.discovery._SUGGEST_ENTRY_BUDGET", 3),
+        ):
+            self.assertEqual(suggest_model_dirs(), [])
+        with patch("gguf_run.discovery.Path.home", return_value=home):
+            self.assertEqual(suggest_model_dirs(), [models.resolve()])
+
     def test_strip_jsonc_block_comments_and_escaped_quotes(self) -> None:
         text = (
             '{\n'

@@ -58,6 +58,12 @@ class _MemoryCursor:
             self._pos = 0
         return self._pos
 
+    def replace_data(self, data: bytes) -> None:
+        """Swap in a (possibly larger) buffer, keeping the cursor position."""
+        self._data = data
+        if self._pos > len(data):
+            self._pos = len(data)
+
     def skip_string_array(self, count: int, budget: Optional["_HeaderBudget"]) -> None:
         """Advance past `count` length-prefixed strings in one tight loop.
 
@@ -480,48 +486,94 @@ def _as_int(value: Any) -> Optional[int]:
     return None
 
 
-def _scan_kv_header(buffer: bytes) -> tuple[dict[str, Any], bool, bool]:
-    """Parse KV entries from a header buffer.
+class _HeaderParser:
+    """Resumable in-memory GGUF KV header parser.
 
-    Returns (kv, header_ok, completed). `header_ok` is False when the magic or
-    version is wrong; `completed` is True when every KV entry in the file was
-    parsed (so the caller does not need a larger buffer).
+    `feed(buffer)` parses as many KV entries as the buffer holds. When it runs
+    out of buffer it rewinds the cursor to the start of the unfinished entry
+    and keeps the parsed kv dict, cursor and budget, so feeding a larger buffer
+    continues from that entry instead of reparsing from byte 0 (the previous
+    implementation re-read and re-parsed up to 64 MiB on every growth step).
+    Format/budget errors are permanent: `malformed` is set and growth stops.
     """
-    kv: dict[str, Any] = {}
-    stream = _MemoryCursor(buffer)
-    stream_end = len(buffer)
-    try:
-        magic = _read_exact(stream, 4)
-        if magic != GGUF_MAGIC:
-            return kv, False, False
-        version = _read_u32(stream)
-        if version not in (2, 3):
-            return kv, False, False
-        _tensor_count = _read_u64(stream)
-        kv_count = _read_u64(stream)
-    except (EOFError, ValueError, struct.error):
-        return kv, True, False
-    limit = min(kv_count, MAX_KV_SCAN)
-    budget = _HeaderBudget()
-    completed = True
-    for _ in range(limit):
-        try:
-            key = _read_string(
-                stream,
-                keep=True,
-                budget=budget,
-                max_length=MAX_KEY_BYTES,
-                end=stream_end,
-            )
-            value_type = _read_u32(stream)
-            if key is not None and _is_wanted_key(key):
-                kv[key] = _read_value(stream, value_type, budget=budget, end=stream_end)
-            else:
-                _skip_value(stream, value_type, budget=budget, end=stream_end)
-        except (EOFError, ValueError, struct.error):
-            completed = False
-            break
-    return kv, True, completed
+
+    def __init__(self) -> None:
+        self._cursor = _MemoryCursor(b"")
+        self._header_parsed = False
+        self._position = 0
+        self._limit = 0
+        self.kv: dict[str, Any] = {}
+        self.budget = _HeaderBudget()
+        self.header_ok = True
+        self.malformed = False
+        self.completed = False
+
+    def feed(self, buffer: bytes) -> None:
+        self._cursor.replace_data(buffer)
+        if self.malformed or self.completed:
+            return
+        stream = self._cursor
+        end = len(buffer)
+        if not self._header_parsed:
+            if end < 24:
+                return
+            try:
+                magic = _read_exact(stream, 4)
+                version = _read_u32(stream)
+                _tensor_count = _read_u64(stream)
+                kv_count = _read_u64(stream)
+            except (EOFError, ValueError, struct.error):
+                # The 24-byte preamble is fixed-size: once the buffer holds 24
+                # bytes a parse failure means the file is malformed, not short.
+                self.header_ok = False
+                self.malformed = True
+                return
+            if magic != GGUF_MAGIC or version not in (2, 3):
+                self.header_ok = False
+                self.malformed = True
+                return
+            self._limit = min(kv_count, MAX_KV_SCAN)
+            self._header_parsed = True
+        while self._position < self._limit:
+            start_pos = stream.tell()
+            saved = (self.budget.skip_bytes, self.budget.kept_bytes, self.budget.elements)
+            try:
+                key = _read_string(
+                    stream,
+                    keep=True,
+                    budget=self.budget,
+                    max_length=MAX_KEY_BYTES,
+                    end=end,
+                )
+                value_type = _read_u32(stream)
+                if key is not None and _is_wanted_key(key):
+                    self.kv[key] = _read_value(
+                        stream, value_type, budget=self.budget, end=end
+                    )
+                else:
+                    _skip_value(stream, value_type, budget=self.budget, end=end)
+            except EOFError:
+                # Buffer (or file) ends mid-entry: rewind and wait for a larger
+                # buffer; a truly truncated file stays incomplete and is salvaged.
+                stream.seek(start_pos)
+                (
+                    self.budget.skip_bytes,
+                    self.budget.kept_bytes,
+                    self.budget.elements,
+                ) = saved
+                return
+            except (ValueError, struct.error):
+                self.malformed = True
+                return
+            self._position += 1
+        self.completed = True
+
+
+def _scan_kv_header(buffer: bytes) -> tuple[dict[str, Any], bool, bool]:
+    """One-shot parse of a header buffer (kept for callers/tests)."""
+    parser = _HeaderParser()
+    parser.feed(buffer)
+    return parser.kv, parser.header_ok, parser.completed
 
 
 def read_gguf_metadata(path: Path) -> GgufMetadata:
@@ -543,26 +595,33 @@ def read_gguf_metadata(path: Path) -> GgufMetadata:
     if not path.is_file() or file_size < 24:
         return fallback
 
-    kv: dict[str, Any] = {}
+    parser = _HeaderParser()
     try:
         with path.open("rb") as stream:
             buffer = b""
             for step in _HEADER_BUFFER_STEPS:
                 want = min(file_size, step)
                 if want > len(buffer):
-                    stream.seek(0)
-                    buffer = stream.read(want)
+                    # Append only the new bytes; never re-read the prefix.
+                    stream.seek(len(buffer))
+                    buffer += stream.read(want - len(buffer))
                 if len(buffer) < 24:
+                    if len(buffer) >= file_size:
+                        return fallback
+                    continue
+                parser.feed(buffer)
+                if not parser.header_ok:
                     return fallback
-                scan_kv, header_ok, completed = _scan_kv_header(buffer)
-                if not header_ok:
-                    return fallback
-                kv = scan_kv
-                if completed or len(buffer) >= file_size:
+                if (
+                    parser.completed
+                    or parser.malformed
+                    or len(buffer) >= file_size
+                ):
                     break
     except (OSError, ValueError, struct.error):
-        if not kv:
+        if not parser.kv:
             return fallback
+    kv = parser.kv
 
     arch = kv.get("general.architecture")
     arch_str = arch if isinstance(arch, str) and arch else None
