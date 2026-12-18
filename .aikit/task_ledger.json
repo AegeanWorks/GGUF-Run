@@ -1,12 +1,15 @@
 {
   "active_task": {
-    "active_phase": 4,
+    "active_phase": 5,
+    "completed_at": 1797580564.83774,
+    "completed_head": "ea28f8ed30f5e7c9ea7c77c0e5a323d4c72a2a9a",
+    "completed_tree": "462a8a334c5a09e1b41bc35a22ea59c6821ab241",
     "continuations": [],
     "last_phase": "phase 4",
     "lease_until": 1797587646.49675,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "in_progress",
+    "status": "completed",
     "task_id": "T24",
     "updated_at": 1797580446.49675,
     "workspaces": [
@@ -17,30 +20,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "description": "[1/2] Apply remaining GUI/hardware audit items: persist flash_attn preference in AppConfig and GUI, remove dead Windows perf VRAM probe, include purgeable pages in macOS free RAM; index ADR register for new gate",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Flash Attention preference persists across sessions; removes dead code; improved macOS free RAM estimate; ADR index gate satisfied",
-        "mitigation": "Backward-compatible from_dict default; config roundtrip test updated; 51 tests pass, 6/6 gates pass",
-        "risks": "contract: AppConfig gains flash_attn bool with default false; dependency: none; concurrency: none; state: config.json",
-        "why": "Continue applying remaining unimplemented findings from free-model audit subagents"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "plan_digest": "662c94ce8003b92ef0763002c535e03ebcdf5814dceaf705958566288c74eb3c",
-      "status": "in_progress",
-      "task_id": "T18",
-      "timestamp": 1797417642.94173,
-      "timestamp_str": "2026-12-16 13:40:42",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "checklists": "passed",
@@ -411,6 +390,23 @@
           "path": "projects/gguf-run"
         }
       ]
+    },
+    {
+      "agent": "kilo:t3",
+      "delivery": {
+        "forced": false,
+        "roots": [
+          ""
+        ]
+      },
+      "description": "Task 'T24' completed successfully.",
+      "head": "ea28f8ed30f5e7c9ea7c77c0e5a323d4c72a2a9a",
+      "phase": "completed",
+      "phase_num": 5,
+      "status": "completed",
+      "task_id": "T24",
+      "timestamp": 1797580564.83774,
+      "timestamp_str": "2026-12-18 10:56:04"
     }
   ],
   "version": 1
