@@ -93,6 +93,64 @@ class TestHfLookupAndModelTypes(unittest.TestCase):
             enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
             self.assertEqual(mock_fetch.call_count, 1)
 
+    def test_transient_fetch_errors_are_not_cached(self) -> None:
+        from gguf_run.hf_lookup import FetchError
+
+        cache_file = self.tmp_dir / "hf_transient_cache.json"
+        meta = GgufMetadata(
+            path=self.tmp_dir / "custom-local-model.gguf",
+            file_size_bytes=1024,
+            display_name="Custom Local Model",
+            model_type="chat",
+        )
+        with patch("gguf_run.hf_lookup.fetch_hf_model_info", side_effect=FetchError("offline")) as mock_fetch:
+            enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+            self.assertEqual(mock_fetch.call_count, 1)
+            self.assertFalse(cache_file.exists())
+            # A later run retries because the outage was never cached as a miss.
+            enrich_models_with_hf([meta], enabled=True, cache_path=cache_file)
+            self.assertEqual(mock_fetch.call_count, 2)
+
+    def test_http_get_json_distinguishes_404_from_transient_errors(self) -> None:
+        import urllib.error
+        from unittest.mock import MagicMock
+
+        from gguf_run.hf_lookup import FetchError, _http_get_json
+
+        not_found = urllib.error.HTTPError("https://huggingface.co/api/models/org/x", 404, "Not Found", {}, None)
+        opener = MagicMock()
+        opener.open.side_effect = not_found
+        with patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener):
+            self.assertIsNone(_http_get_json("https://huggingface.co/api/models/org/x"))
+        not_found.close()
+
+        unavailable = urllib.error.HTTPError("https://huggingface.co/api/models/org/x", 503, "Unavailable", {}, None)
+        opener = MagicMock()
+        opener.open.side_effect = unavailable
+        with patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(FetchError):
+                _http_get_json("https://huggingface.co/api/models/org/x")
+        unavailable.close()
+
+        opener = MagicMock()
+        opener.open.side_effect = urllib.error.URLError("dns failure")
+        with patch("gguf_run.hf_lookup.urllib.request.build_opener", return_value=opener):
+            with self.assertRaises(FetchError):
+                _http_get_json("https://huggingface.co/api/models/org/x")
+
+    def test_fetch_model_info_propagates_transient_error(self) -> None:
+        from gguf_run.hf_lookup import FetchError, fetch_hf_model_info
+
+        meta = GgufMetadata(
+            path=self.tmp_dir / "x.gguf",
+            file_size_bytes=1,
+            display_name="x",
+            hf_repo="org/x",
+        )
+        with patch("gguf_run.hf_lookup._http_get_json", side_effect=FetchError("503")):
+            with self.assertRaises(FetchError):
+                fetch_hf_model_info(meta)
+
 
 if __name__ == "__main__":
     unittest.main()

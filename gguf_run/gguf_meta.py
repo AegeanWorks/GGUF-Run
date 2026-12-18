@@ -245,8 +245,9 @@ def _bounded_seek(stream: BinaryIO, offset: int) -> None:
 def _read_string(stream: BinaryIO, *, keep: bool) -> Optional[str]:
     length = _read_u64(stream)
     if length > MAX_STRING_BYTES:
-        if keep:
-            return None
+        # Oversized strings are never kept, but the stream must still advance
+        # past their bytes or every later field would be read at the wrong
+        # offset.
         _bounded_seek(stream, length)
         return None
     if not keep:
@@ -326,7 +327,10 @@ def _as_int(value: Any) -> Optional[int]:
 
 def read_gguf_metadata(path: Path) -> GgufMetadata:
     """Read GGUF header metadata with safe fallback to filename/size heuristics."""
-    file_size = path.stat().st_size if path.exists() else 0
+    try:
+        file_size = path.stat().st_size if path.exists() else 0
+    except OSError:
+        file_size = 0
     fallback_quant = _infer_quant_from_filename(path)
     fallback = GgufMetadata(
         path=path,

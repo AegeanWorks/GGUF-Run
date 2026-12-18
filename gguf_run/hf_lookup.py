@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import json
+import logging
 from pathlib import Path
 import re
 import threading
@@ -76,6 +78,15 @@ class _SameHostHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class FetchError(RuntimeError):
+    """Transient Hugging Face lookup failure (network, 5xx/429, malformed reply).
+
+    Raised instead of returning None so callers can tell a definitive miss
+    (404 / no matching record) from a transient outage that must not be cached
+    as permanently "not found".
+    """
+
+
 def _http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> Any:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or (parsed.hostname or "").lower() != HF_ALLOWED_HOST:
@@ -86,13 +97,27 @@ def _http_get_json(url: str, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> Any:
         method="GET",
     )
     opener = urllib.request.build_opener(_SameHostHttpsRedirectHandler())
-    with opener.open(req, timeout=timeout) as resp:
-        if resp.status != 200:
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status == 404:
+                return None
+            if resp.status != 200:
+                raise FetchError(f"Hugging Face returned HTTP {resp.status}")
+            raw_bytes = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        if code == 404:
             return None
-        raw_bytes = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
-        if len(raw_bytes) > MAX_HTTP_RESPONSE_BYTES:
-            return None
+        raise FetchError(f"Hugging Face returned HTTP {code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise FetchError(f"Hugging Face request failed: {exc}") from exc
+    if len(raw_bytes) > MAX_HTTP_RESPONSE_BYTES:
+        raise FetchError("Hugging Face response too large")
+    try:
         return json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        raise FetchError(f"Invalid JSON from Hugging Face: {exc}") from exc
 
 
 def _is_relevant_search_hit(query: str, record: dict[str, Any]) -> bool:
@@ -136,33 +161,32 @@ def fetch_hf_model_info(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> Optional[HfModelInfo]:
-    """Query Hugging Face Hub API for a GGUF model (direct repo_id with search fallback)."""
+    """Query Hugging Face Hub API for a GGUF model (direct repo_id with search fallback).
+
+    Returns None for a definitive miss (404 / no matching record) and raises
+    FetchError for transient failures (network, 5xx/429, bad JSON) so callers
+    can avoid caching an outage as a permanent miss.
+    """
     if meta.hf_repo:
-        try:
-            url = f"{HF_API_BASE}/{urllib.parse.quote(meta.hf_repo, safe='/')}"
-            record = _http_get_json(url, timeout=timeout)
-            if isinstance(record, dict):
-                info = _info_from_hf_record(record, meta)
-                if info is not None:
-                    return info
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
-            pass
+        url = f"{HF_API_BASE}/{urllib.parse.quote(meta.hf_repo, safe='/')}"
+        record = _http_get_json(url, timeout=timeout)
+        if isinstance(record, dict):
+            info = _info_from_hf_record(record, meta)
+            if info is not None:
+                return info
 
     query = _clean_search_query(meta)
     if not query:
         return None
-    try:
-        params = urllib.parse.urlencode({"search": query, "limit": "5"})
-        results = _http_get_json(f"{HF_API_BASE}?{params}", timeout=timeout)
-        if not isinstance(results, list) or not results:
-            return None
-        for item in results:
-            if isinstance(item, dict) and _is_relevant_search_hit(query, item):
-                info = _info_from_hf_record(item, meta)
-                if info is not None:
-                    return info
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+    params = urllib.parse.urlencode({"search": query, "limit": "5"})
+    results = _http_get_json(f"{HF_API_BASE}?{params}", timeout=timeout)
+    if not isinstance(results, list) or not results:
         return None
+    for item in results:
+        if isinstance(item, dict) and _is_relevant_search_hit(query, item):
+            info = _info_from_hf_record(item, meta)
+            if info is not None:
+                return info
     return None
 
 
@@ -217,8 +241,18 @@ def enrich_models_with_hf(
                 for key, fut in future_map.items():
                     try:
                         info = fut.result(timeout=timeout + 1.0)
-                    except Exception:
-                        info = None
+                    except FetchError:
+                        # Transient outage: leave the key uncached so the next
+                        # run retries instead of remembering "not found".
+                        continue
+                    except (concurrent.futures.TimeoutError, ValueError):
+                        # Per-lookup timeout or unusable URL: retry on the next run.
+                        continue
+                    except Exception as exc:
+                        logging.getLogger(__name__).debug(
+                            "Hugging Face enrichment failed for %s: %s", key, exc
+                        )
+                        continue
                     if info is not None:
                         entry = {
                             "repo_id": info.repo_id,

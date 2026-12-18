@@ -77,6 +77,20 @@ class TestFitAndHardware(unittest.TestCase):
         fit_no = estimate_fit(meta, hw_tiny, context_length=16384)
         self.assertEqual(fit_no.status, "may_not_fit")
 
+    def test_unknown_layers_do_not_claim_partial_offload_with_ngl_zero(self) -> None:
+        meta = GgufMetadata(
+            path=Path("mystery.gguf"),
+            file_size_bytes=int(6.0 * (1024 ** 3)),
+            display_name="Mystery",
+            quantization="Q4_K_M",
+            header_parsed=False,
+        )
+        hw = HardwareInfo(total_ram_gb=32.0, free_ram_gb=24.0, total_vram_gb=4.0, free_vram_gb=3.5)
+        fit = estimate_fit(meta, hw, context_length=16384)
+        self.assertEqual(fit.status, "cpu_only")
+        self.assertEqual(fit.recommended_gpu_layers, 0)
+        self.assertIn("unknown layers", fit.status_label)
+
     def test_parse_llama_list_devices(self) -> None:
         sample = (
             "Available devices:\n"

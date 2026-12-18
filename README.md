@@ -12,7 +12,7 @@ Zero-friction launcher for `llama-server` with a fast native dark-mode desktop G
 
 - **Runtime Prerequisites**: Python 3.9 or newer (standard library only, zero `pip` dependencies) and a `llama-server` binary (on `PATH`, or installed via LM Studio / [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)).
 - **Quick Launch (Native Desktop GUI)**:
-  - **Windows**: Double-click `start.bat` (opens the instant dark-mode GUI with no console window, or run `python -m gguf_run --gui` / `--cli`)
+  - **Windows**: Double-click `start.bat` (opens the instant dark-mode GUI without a console window when `pyw`/`pythonw` is available, otherwise falls back to `python`; or run `python -m gguf_run --gui` / `--cli`)
   - **macOS**: Double-click `start.command` (or run `python3 -m gguf_run --gui`)
   - **Linux**: Run `./start.sh` (or `python3 -m gguf_run --gui`)
   - **Optional install**: `pip install -e .` to run `gguf-run --gui` or `gguf-run` from anywhere
@@ -49,13 +49,13 @@ python -m gguf_run --stop --stop-all                         # Stop all llama-se
 python -m gguf_run --gui                                     # Open desktop GUI
 python -m gguf_run --cli                                     # Use terminal TUI instead of GUI
 python -m gguf_run --hf-search "qwen2.5 gguf"                # Search Hugging Face GGUF repos
-python -m gguf_run --download Qwen/Qwen2.5-7B-Instruct-GGUF --dest E:\Models   # Download GGUF into a folder
+python -m gguf_run --download Qwen/Qwen2.5-7B-Instruct-GGUF --dest ./models   # Download GGUF into a folder
 python -m gguf_run --download Qwen/Qwen2.5-7B-Instruct-GGUF --hf-file qwen2.5-7b-instruct-q4_k_m.gguf --dest ./models
 ```
 
-Downloads resolve the repo's `.gguf` files via the Hugging Face API, accept a single file, a complete shard set, or explicit repeatable `--hf-file` names, stream to a `.part` file with HTTPS-only Hugging Face/CDN redirects, and save into the destination models folder. The desktop GUI exposes the same flow via the **Download HF** toolbar button (search, fetch files, select, download, then auto-rescan). Additional options: `--no-hf` (offline mode), `--no-sync` (skip OpenCode sync), `--no-wait` (return before `/health` is ready), `--open-ui` (open Web UI after launch), `--flash-attn`, `--gpu-layers`, `--host`, `--port`, `--alias`, `--config`, `--save-dir` (persist `--models-dir`), `--server-arg` (repeatable extra `llama-server` args), and `--version`.
+Downloads resolve the repo's `.gguf` files via the Hugging Face API, accept a single file, a complete shard set, or explicit repeatable `--hf-file` names, stream to a `.part` file with an identity sidecar for safe resume and HTTPS-only Hugging Face/CDN redirects, verify the GGUF header (plus size and LFS SHA-256 when the API exposes them), and save into the destination models folder. `--dest` defaults to the first `--models-dir` or configured models folder; add `--save-dir` to persist downloaded folders. The desktop GUI exposes the same flow via the **Download HF** toolbar button (search, fetch files, select, download, then auto-rescan). Additional options: `--no-hf` (offline mode), `--no-sync` (skip OpenCode sync), `--no-wait` (return before `/health` is ready), `--open-ui` (open Web UI after launch), `--flash-attn`, `--gpu-layers`, `--host`, `--port`, `--alias`, `--config`, `--save-dir` (persist `--models-dir`), `--server-arg` (repeatable extra `llama-server` args), and `--version`.
 
-`demo.py --scripted` runs the scripted AI-compat drive and `inventory.py` prints the AI-compat control list.
+`python demo.py --scripted [--seed N]` runs the scripted AI-compat drive and `python inventory.py` prints the AI-compat control list.
 
 ### 🛠️ AIKit Commands (run from the AIKit folder)
 | Role | Command |

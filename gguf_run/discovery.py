@@ -11,7 +11,7 @@ import shutil
 import threading
 from typing import Iterable, Optional
 
-from gguf_run.gguf_meta import GgufMetadata, read_gguf_metadata
+from gguf_run.gguf_meta import GgufMetadata, _infer_quant_from_filename, read_gguf_metadata
 
 _MULTIPART_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _MMPROJ_RE = re.compile(r"(^|[-_.])mmproj([-_.]|$)", re.IGNORECASE)
@@ -146,17 +146,40 @@ def clear_metadata_cache() -> None:
         _METADATA_CACHE.clear()
 
 
+def _fallback_metadata(path: Path) -> GgufMetadata:
+    """Best-effort metadata for a file that could not be read (permission, TOCTOU)."""
+    try:
+        file_size = path.stat().st_size
+    except OSError:
+        file_size = 0
+    return GgufMetadata(
+        path=path,
+        file_size_bytes=file_size,
+        display_name=path.stem,
+        quantization=_infer_quant_from_filename(path),
+        header_parsed=False,
+    )
+
+
 def _read_metadata_cached(path: Path) -> GgufMetadata:
     try:
         st = path.stat()
         key = (str(path), st.st_mtime_ns, st.st_size)
     except OSError:
-        return read_gguf_metadata(path)
+        try:
+            return read_gguf_metadata(path)
+        except Exception:
+            return _fallback_metadata(path)
     with _METADATA_CACHE_LOCK:
         cached = _METADATA_CACHE.get(key)
     if cached is not None:
         return cached
-    meta = read_gguf_metadata(path)
+    try:
+        meta = read_gguf_metadata(path)
+    except Exception:
+        # A file deleted, locked, or unreadable between enumeration and parse
+        # must not abort the whole scan.
+        return _fallback_metadata(path)
     with _METADATA_CACHE_LOCK:
         if len(_METADATA_CACHE) >= _METADATA_CACHE_LIMIT:
             _METADATA_CACHE.clear()

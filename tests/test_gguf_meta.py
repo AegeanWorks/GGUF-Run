@@ -105,6 +105,22 @@ class TestGgufMeta(unittest.TestCase):
         self.assertEqual(meta.display_name, "my-model-IQ4_NL")
         self.assertEqual(meta.quantization, "IQ4_NL")
 
+    def test_oversized_kept_string_stays_stream_aligned(self) -> None:
+        from gguf_run.gguf_meta import MAX_STRING_BYTES
+
+        oversized = struct.pack("<Q", MAX_STRING_BYTES + 5) + (b"x" * (MAX_STRING_BYTES + 5))
+        payload = build_synthetic_gguf([
+            ("general.description", 8, oversized),
+            ("general.name", 8, _pack_gguf_str("After Big")),
+            ("llama.block_count", 4, struct.pack("<I", 7)),
+        ])
+        model_file = self.tmp_dir / "bigdesc.gguf"
+        model_file.write_bytes(payload)
+        meta = read_gguf_metadata(model_file)
+        self.assertEqual(meta.display_name, "After Big")
+        self.assertEqual(meta.block_count, 7)
+        self.assertTrue(meta.header_parsed)
+
 
 if __name__ == "__main__":
     unittest.main()

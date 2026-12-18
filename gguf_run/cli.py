@@ -411,7 +411,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--dest",
-        type=Path,
+        metavar="DIR",
         help="Destination folder for --download (default: first configured models folder).",
     )
     parser.add_argument(
@@ -427,12 +427,17 @@ def _parse_gpu_layers_arg(raw: str, recommended: int) -> int:
         return recommended
     try:
         val = int(raw)
-        return max(0, val)
     except ValueError as exc:
         raise ValueError(
             f"Invalid --gpu-layers value '{raw}'. "
             "Why: expected an integer or 'auto'. Fix: pass e.g. --gpu-layers 99 or --gpu-layers auto."
         ) from exc
+    if val < 0:
+        raise ValueError(
+            f"Invalid --gpu-layers value '{raw}'. "
+            "Why: GPU layer count cannot be negative. Fix: pass 0 (CPU only), a positive integer, or 'auto'."
+        )
+    return val
 
 
 def _format_size(size_bytes: Optional[int]) -> str:
@@ -444,10 +449,23 @@ def _format_size(size_bytes: Optional[int]) -> str:
 def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: bool) -> Optional[list[HfFile]]:
     if requested:
         chosen: list[HfFile] = []
-        by_name = {f.name: f for f in files}
-        by_base = {Path(f.name).name: f for f in files}
+        by_name = {f.name.replace("\\", "/"): f for f in files}
+        by_base: dict[str, list[HfFile]] = {}
+        for f in files:
+            by_base.setdefault(Path(f.name.replace("\\", "/")).name, []).append(f)
         for raw in requested:
-            match = by_name.get(raw) or by_base.get(raw)
+            wanted = raw.replace("\\", "/")
+            match = by_name.get(wanted)
+            if match is None:
+                candidates = by_base.get(Path(wanted).name, [])
+                if len(candidates) == 1:
+                    match = candidates[0]
+                elif len(candidates) > 1:
+                    print(f"Error: File '{raw}' is ambiguous in this repo.", file=sys.stderr)
+                    for f in candidates:
+                        print(f"  {f.name}", file=sys.stderr)
+                    print("Fix: pass the full path inside the repo, e.g. --hf-file subdir/model.gguf.", file=sys.stderr)
+                    return None
             if match is None:
                 print(f"Error: File '{raw}' not found in repo.", file=sys.stderr)
                 print("Available GGUF files:", file=sys.stderr)
@@ -488,7 +506,7 @@ def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: 
 
 
 def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
-    if args.hf_search:
+    if args.hf_search is not None:
         try:
             repos = search_hf_gguf_models(args.hf_search)
         except Exception as exc:
@@ -508,7 +526,13 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    dest_raw = args.dest or (cfg.models_dirs[0] if cfg.models_dirs else None)
+    dest_raw: Optional[str] = None
+    if args.dest is not None:
+        dest_raw = str(args.dest).strip()
+    elif args.models_dirs:
+        dest_raw = str(args.models_dirs[0]).strip()
+    elif cfg.models_dirs:
+        dest_raw = cfg.models_dirs[0]
     if not dest_raw:
         print(
             "Error: No destination folder for --download. "
@@ -555,12 +579,23 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
                     last_chunk = chunk_idx
                     print(f"\r  {_format_size(downloaded)} downloaded", end="", flush=True)
 
+        part_hint = dest_dir / f".{file.name.replace('/', '__')}.part"
         try:
-            path = download_hf_gguf_file(repo, file.name, dest_dir, progress=_progress)
+            path = download_hf_gguf_file(
+                repo,
+                file.name,
+                dest_dir,
+                progress=_progress,
+                expected_size=file.size_bytes,
+                expected_sha256=file.sha256,
+            )
         except KeyboardInterrupt:
             if is_tty:
                 print("")
-            print(f"Download cancelled: {file.name}", file=sys.stderr)
+            print(
+                f"Download cancelled: {file.name}. Partial file kept at {part_hint}; rerun to resume.",
+                file=sys.stderr,
+            )
             return 130
         except Exception as exc:
             if is_tty:
@@ -572,6 +607,17 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
         saved_paths.append(path)
         print(f"Saved: {path}", flush=True)
     print(f"Downloaded {len(saved_paths)} file(s) to {dest_dir}. Run --list to inspect fit.")
+    if args.save_dir and (args.models_dirs or args.dest is not None):
+        saved_dirs = [str(Path(d).expanduser().resolve()) for d in (args.models_dirs or [])]
+        if args.dest is not None:
+            saved_dirs.append(str(dest_dir.resolve()))
+        merged = tuple(dict.fromkeys([*cfg.models_dirs, *saved_dirs]))
+        if merged != cfg.models_dirs:
+            cfg = replace(cfg, models_dirs=merged)
+            try:
+                save_config(cfg, path=args.config)
+            except OSError as exc:
+                print(f"Warning: could not save models folders: {exc}", file=sys.stderr)
     return 0
 
 
@@ -618,7 +664,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     alias = args.alias or cfg.alias
     ctx = cfg.default_ctx
-    if args.ctx:
+    if args.ctx is not None:
         parsed_ctx = parse_context_value(args.ctx)
         if parsed_ctx is None:
             print(
@@ -630,10 +676,69 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         ctx = parsed_ctx
 
-    if args.download or args.hf_search:
-        if args.download and args.hf_search:
-            print("Error: --download and --hf-search cannot be combined.", file=sys.stderr)
-            return 2
+    if args.models_dirs is not None and any(not str(d).strip() for d in args.models_dirs):
+        print(
+            "Error: Invalid --models-dir ''. Why: folder path must not be empty. Fix: pass a folder path.",
+            file=sys.stderr,
+        )
+        return 2
+
+    mode_flags = [
+        ("--list", args.list),
+        ("--model", args.model is not None),
+        ("--status", args.status),
+        ("--stop", args.stop),
+        ("--settings", args.settings),
+        ("--setup", args.setup),
+        ("--setup-opencode", args.setup_opencode),
+        ("--download", args.download is not None),
+        ("--hf-search", args.hf_search is not None),
+    ]
+    active_modes = [name for name, present in mode_flags if present]
+    if len(active_modes) > 1:
+        print(
+            f"Error: {', '.join(active_modes)} cannot be combined. "
+            "Why: they select different top-level commands. "
+            "Fix: run one command at a time.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.download is not None and not args.download.strip():
+        print(
+            "Error: --download requires a repo id. Why: the value is empty. "
+            "Fix: pass e.g. --download Qwen/Qwen2.5-7B-Instruct-GGUF.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.hf_search is not None and not args.hf_search.strip():
+        print(
+            "Error: --hf-search requires a query. Why: the value is empty. "
+            "Fix: pass e.g. --hf-search 'qwen2.5 gguf'.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.hf_files and args.download is None:
+        print(
+            "Error: --hf-file requires --download. Why: it selects files inside a repo being downloaded. "
+            "Fix: add --download <repo>.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.dest is not None and args.download is None:
+        print(
+            "Error: --dest requires --download. Why: it is the destination folder for a download. "
+            "Fix: add --download <repo>, or drop --dest.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.dest is not None and not args.dest.strip():
+        print(
+            "Error: Invalid --dest ''. Why: destination folder must not be empty. Fix: pass a folder path.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.download is not None or args.hf_search is not None:
         return _run_hf_download(args, cfg)
 
     if args.status:
@@ -669,7 +774,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     if args.save_dir and not args.models_dirs:
         print("Warning: --save-dir has no effect without --models-dir.", file=sys.stderr)
 
-    if args.as_json and not (args.list or args.status or args.hf_search):
+    if args.as_json and not (args.list or args.status or args.hf_search is not None):
         print(
             "Error: --json requires --list or --status. "
             "Why: only those commands produce machine-readable output. "
@@ -678,25 +783,41 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
-    if args.gui and not args.cli:
-        conflicting = [
+    if args.gui:
+        if args.cli:
+            print(
+                "Error: --gui cannot be combined with --cli. "
+                "Why: they select different front ends. "
+                "Fix: run --gui alone, or pass --cli instead.",
+                file=sys.stderr,
+            )
+            return 2
+        conflicting = list(active_modes)
+        conflicting.extend(
             name
             for name, flag in (
-                ("--list", args.list),
-                ("--model", bool(args.model)),
-                ("--status", args.status),
-                ("--stop", args.stop),
-                ("--settings", args.settings),
-                ("--setup", args.setup),
-                ("--setup-opencode", args.setup_opencode),
+                ("--ctx", args.ctx is not None),
+                ("--host", args.host is not None),
+                ("--port", args.port is not None),
+                ("--alias", args.alias is not None),
+                ("--flash-attn", args.flash_attn),
+                ("--gpu-layers", str(args.gpu_layers).strip().lower() != "auto"),
+                ("--server-arg", bool(args.server_args)),
+                ("--no-sync", args.no_sync),
+                ("--no-wait", args.no_wait),
+                ("--open-ui", args.open_ui),
+                ("--interactive", args.interactive),
+                ("--stop-all", args.stop_all),
+                ("--save-dir", args.save_dir),
+                ("--json", args.as_json),
             )
             if flag
-        ]
+        )
         if conflicting:
             print(
                 f"Error: --gui cannot be combined with {', '.join(conflicting)}. "
-                "Why: they select different top-level commands. "
-                "Fix: run --gui alone, or pass --cli to use the terminal flow.",
+                "Why: the desktop GUI does not apply those options (use Settings for them). "
+                "Fix: run --gui with only --config/--models-dir/--llama-server/--no-hf, or pass --cli to use the terminal flow.",
                 file=sys.stderr,
             )
             return 2
@@ -761,8 +882,8 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         cfg = replace(cfg, models_dirs=merged)
         save_config(cfg, path=args.config)
 
-    interactive_mode = args.interactive or (
-        not args.list and not args.model and sys.stdin.isatty()
+    interactive_mode = args.cli or args.interactive or (
+        not args.list and args.model is None and sys.stdin.isatty()
     )
 
     # First-run setup wizard when starting interactively without a completed config
@@ -774,7 +895,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             parse_ctx_fn=parse_context_value,
         )
         dirs = [Path(d) for d in cfg.models_dirs]
-        if not args.ctx:
+        if args.ctx is None:
             ctx = cfg.default_ctx
     elif not dirs:
         suggested = suggest_model_dirs()
@@ -802,7 +923,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     selected_meta: Optional[GgufMetadata] = None
     selected_fit: Optional[FitEstimate] = None
 
-    if args.list or args.model:
+    if args.list or args.model is not None:
         models = _scan_models(dirs, show_progress=False)
         rows = [(m, estimate_fit(m, hw, context_length=ctx)) for m in models]
 
@@ -848,7 +969,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         _print_models_table(rows, ctx=ctx, last_model=cfg.last_model)
         return 0
 
-    if args.model:
+    if args.model is not None:
         selected_meta = resolve_model_choice(args.model, models)
         if selected_meta is None:
             print(
@@ -911,7 +1032,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 host = args.host or cfg.default_host
                 port = args.port if args.port is not None else cfg.default_port
                 alias = args.alias or cfg.alias
-                if not args.ctx:
+                if args.ctx is None:
                     ctx = cfg.default_ctx
                 hf_enabled = cfg.hf_lookup and not args.no_hf
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
@@ -931,7 +1052,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 host = args.host or cfg.default_host
                 port = args.port if args.port is not None else cfg.default_port
                 alias = args.alias or cfg.alias
-                if not args.ctx:
+                if args.ctx is None:
                     ctx = cfg.default_ctx
                 hf_enabled = cfg.hf_lookup and not args.no_hf
                 dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
@@ -1024,7 +1145,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     host = args.host or cfg.default_host
                     port = args.port if args.port is not None else cfg.default_port
                     alias = args.alias or cfg.alias
-                    if not args.ctx:
+                    if args.ctx is None:
                         ctx = cfg.default_ctx
                     hf_enabled = cfg.hf_lookup and not args.no_hf
                     dirs = [Path(d) for d in (args.models_dirs or cfg.models_dirs)]
@@ -1137,7 +1258,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
             flash_attn=args.flash_attn,
             extra_args=tuple(args.server_args or ()),
         )
-    except (FileNotFoundError, RuntimeError, OSError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

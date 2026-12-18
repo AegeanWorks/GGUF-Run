@@ -187,6 +187,89 @@ class TestCli(unittest.TestCase):
             result = _prompt_models_dirs(cfg, self.tmp_dir / "c.json")
         self.assertEqual(result, cfg)
 
+    def test_cli_mode_and_gui_flag_conflicts(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        cases = [
+            (["--list", "--model", "x"], "cannot be combined"),
+            (["--status", "--stop"], "cannot be combined"),
+            (["--download", "org/repo", "--status"], "cannot be combined"),
+            (["--settings", "--list"], "cannot be combined"),
+            (["--gui", "--cli"], "--gui cannot be combined with --cli"),
+            (["--gui", "--ctx", "16k"], "--gui cannot be combined"),
+            (["--gui", "--port", "9000"], "--gui cannot be combined"),
+            (["--gui", "--flash-attn"], "--gui cannot be combined"),
+            (["--model", "x", "--ctx", ""], "Invalid --ctx"),
+            (["--model", ""], "Could not match model"),
+        ]
+        for argv, message in cases:
+            stderr = io.StringIO()
+            with (
+                patch("gguf_run.cli.find_llama_server", return_value=None),
+                patch("gguf_run.cli.detect_hardware", return_value=HardwareInfo(32.0, 24.0, 12.0, 10.0)),
+                patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = main(["--config", str(cfg_path), *argv])
+            self.assertEqual(code, 2, argv)
+            self.assertIn(message, stderr.getvalue(), argv)
+
+    def test_parse_gpu_layers_rejects_negative(self) -> None:
+        from gguf_run.cli import _parse_gpu_layers_arg
+
+        self.assertEqual(_parse_gpu_layers_arg("auto", 42), 42)
+        self.assertEqual(_parse_gpu_layers_arg("0", 42), 0)
+        self.assertEqual(_parse_gpu_layers_arg("15", 42), 15)
+        for bad in ("-1", "-99", "abc"):
+            with self.assertRaises(ValueError):
+                _parse_gpu_layers_arg(bad, 42)
+
+    def test_cli_flag_forces_interactive_mode_without_tty(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        fake_cfg = AppConfig(models_dirs=(str(self.tmp_dir),), setup_complete=True)
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        with (
+            patch("gguf_run.cli.load_config", return_value=fake_cfg),
+            patch("gguf_run.cli.find_llama_server", return_value=None),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli._hardware_summary_lines", return_value=["hw"]),
+            patch("gguf_run.cli.prompt_main_menu_action", return_value="quit") as mock_menu,
+            patch("gguf_run.cli.get_server_status", return_value={"running": False}),
+            patch("gguf_run.cli.get_opencode_integration_status", return_value={"installed": False}),
+            patch("gguf_run.cli.sys.stdin.isatty", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main(["--config", str(cfg_path), "--cli"])
+        self.assertEqual(code, 0)
+        mock_menu.assert_called_once()
+
+    def test_cli_launch_catches_value_error_from_server(self) -> None:
+        model_file = self.tmp_dir / "tiny-Q4_K_M.gguf"
+        model_file.write_bytes(build_synthetic_gguf([("general.name", 8, _pack_gguf_str("Tiny"))]))
+        cfg_path = self.tmp_dir / "config.json"
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        fake_fit = FitEstimate(1.0, 0.1, 0.5, 1.6, "fits_vram", "fits in VRAM", 99, 16384, False)
+        stderr = io.StringIO()
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=Path("llama-server")),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            patch("gguf_run.cli.estimate_fit", return_value=fake_fit),
+            patch("gguf_run.cli.stop_server"),
+            patch("gguf_run.cli.start_server", side_effect=ValueError("reserved flag")),
+            patch("gguf_run.cli.resolve_model_choice", return_value=read_gguf_metadata(model_file)),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--models-dir", str(self.tmp_dir),
+                "--model", "tiny",
+                "--no-hf",
+            ])
+        self.assertEqual(code, 1)
+        self.assertIn("reserved flag", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

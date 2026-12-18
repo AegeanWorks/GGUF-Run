@@ -31,6 +31,7 @@ RESERVED_SERVER_FLAGS = frozenset(
         "-a",
         "--host",
         "--port",
+        "-p",
         "--flash-attn",
         "-fa",
     }
@@ -84,10 +85,22 @@ def is_port_in_use(host: str, port: int) -> bool:
         return False
     if not infos:
         return False
-    family, socktype, proto, _canonname, sockaddr = infos[0]
-    with socket.socket(family, socktype, proto) as sock:
-        sock.settimeout(0.4)
-        return sock.connect_ex(sockaddr) == 0
+    # A hostname may resolve to several addresses (IPv4 and IPv6); probe all
+    # of them so a listener on one family is not missed.
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        try:
+            with socket.socket(family, socktype, proto) as sock:
+                sock.settimeout(0.4)
+                if sock.connect_ex(sockaddr) == 0:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _no_proxy_opener() -> urllib.request.OpenerDirector:
+    # Localhost health probes must never be routed through HTTP(S)_PROXY.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]:
@@ -97,15 +110,18 @@ def check_health(host: str, port: int, timeout: float = 1.5) -> tuple[bool, str]
     """
     url = f"http://{_url_host(host)}:{port}/health"
     req = urllib.request.Request(url, method="GET")
+    opener = _no_proxy_opener()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             if resp.status == 200:
                 return True, "ok"
             return False, f"http {resp.status}"
     except urllib.error.HTTPError as exc:
-        if exc.code == 503:
+        code = exc.code
+        exc.close()
+        if code == 503:
             return False, "loading"
-        return False, f"http {exc.code}"
+        return False, f"http {code}"
     except (urllib.error.URLError, TimeoutError, OSError):
         return False, "unreachable"
 
@@ -151,9 +167,18 @@ def _is_pid_running(pid: int, *, require_llama_server: bool = False) -> bool:
         if cmdline_path.is_file():
             try:
                 cmd = cmdline_path.read_bytes().decode("utf-8", errors="replace").lower()
-                return "llama-server" in cmd
+                if cmd:
+                    return "llama-server" in cmd
             except OSError:
-                return False
+                pass
+        comm_path = Path(f"/proc/{pid}/comm")
+        if comm_path.is_file():
+            try:
+                comm = comm_path.read_text(encoding="utf-8", errors="replace").strip().lower()
+                if comm:
+                    return "llama-server" in comm
+            except OSError:
+                pass
         try:
             proc = subprocess.run(
                 ["ps", "-p", str(pid), "-o", "command="],
@@ -194,22 +219,30 @@ def _terminate_pid(pid: int) -> None:
         return
 
 
-def _wait_pid_exit(pid: int, timeout: float = 4.0) -> bool:
+def _wait_pid_exit(pid: int, timeout: float = 4.0, *, require_llama_server: bool = True) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _is_pid_running(pid, require_llama_server=False):
+        if not _is_pid_running(pid, require_llama_server=require_llama_server):
             return True
         time.sleep(0.15)
-    return not _is_pid_running(pid, require_llama_server=False)
+    return not _is_pid_running(pid, require_llama_server=require_llama_server)
 
 
-def _force_kill_pid(pid: int) -> None:
+def _force_kill_pid(pid: int) -> bool:
+    """SIGKILL `pid` only after re-verifying it is still the tracked llama-server.
+
+    Returns False when the PID is gone or now belongs to another process, so a
+    reused PID can never be killed by mistake.
+    """
     if pid <= 0 or platform.system().lower() == "windows":
-        return
+        return False
+    if not _is_pid_running(pid, require_llama_server=True):
+        return False
     try:
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     except OSError:
-        return
+        return False
+    return True
 
 
 def stop_server(
@@ -240,9 +273,16 @@ def stop_server(
                 _terminate_pid(pid)
                 if platform.system().lower() != "windows":
                     if not _wait_pid_exit(pid, timeout=4.0):
-                        _force_kill_pid(pid)
-                        if not _wait_pid_exit(pid, timeout=2.0):
+                        if _force_kill_pid(pid):
+                            if not _wait_pid_exit(pid, timeout=2.0):
+                                stop_unconfirmed = True
+                        elif _is_pid_running(pid, require_llama_server=True):
                             stop_unconfirmed = True
+                else:
+                    # taskkill /F returns before the process tree has fully
+                    # exited; confirm it is gone before reporting success.
+                    if not _wait_pid_exit(pid, timeout=4.0, require_llama_server=False):
+                        stop_unconfirmed = True
                 stopped.append(pid)
 
     if stop_all_llama_servers:
@@ -376,6 +416,11 @@ def start_server(
         raise FileNotFoundError(
             f"GGUF model not found at {model_path}. "
             "Why: model file was moved or deleted. Fix: re-scan your models folder."
+        )
+    if isinstance(wait_ready_seconds, bool) or wait_ready_seconds < 0:
+        raise ValueError(
+            f"Invalid wait_ready_seconds {wait_ready_seconds!r}. "
+            "Why: readiness timeout must be zero or positive. Fix: pass a non-negative number of seconds."
         )
     if is_port_in_use(host, port):
         raise RuntimeError(

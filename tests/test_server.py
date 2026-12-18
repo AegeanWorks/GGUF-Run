@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import signal
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 import urllib.error
 
 from gguf_run.server import (
+    _force_kill_pid,
     _is_pid_running,
     _tail_log,
+    _wait_pid_exit,
     check_health,
     find_reserved_extra_arg,
     get_server_status,
+    is_port_in_use,
     start_server,
     stop_server,
 )
@@ -50,14 +55,21 @@ class TestServerLifecycle(unittest.TestCase):
         ok_resp = MagicMock()
         ok_resp.status = 200
         ok_resp.__enter__.return_value = ok_resp
-        with patch("gguf_run.server.urllib.request.urlopen", return_value=ok_resp):
+        ok_opener = MagicMock()
+        ok_opener.open.return_value = ok_resp
+        with patch("gguf_run.server._no_proxy_opener", return_value=ok_opener):
             self.assertEqual(check_health("127.0.0.1", 8080), (True, "ok"))
+            self.assertIn("timeout=", str(ok_opener.open.call_args))
 
         err_503 = urllib.error.HTTPError("http://127.0.0.1:8080/health", 503, "Loading", {}, None)
-        with patch("gguf_run.server.urllib.request.urlopen", side_effect=err_503):
+        busy_opener = MagicMock()
+        busy_opener.open.side_effect = err_503
+        with patch("gguf_run.server._no_proxy_opener", return_value=busy_opener):
             self.assertEqual(check_health("127.0.0.1", 8080), (False, "loading"))
 
-        with patch("gguf_run.server.urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+        down_opener = MagicMock()
+        down_opener.open.side_effect = urllib.error.URLError("down")
+        with patch("gguf_run.server._no_proxy_opener", return_value=down_opener):
             self.assertEqual(check_health("127.0.0.1", 8080), (False, "unreachable"))
 
     def test_start_server_validates_inputs_and_passes_extra_args(self) -> None:
@@ -162,16 +174,94 @@ class TestServerLifecycle(unittest.TestCase):
     def test_stop_server_only_kills_verified_tracked_pid_by_default(self) -> None:
         state_path = self.tmp_dir / "server.json"
         state_path.write_text(json.dumps({"pid": 7777, "host": "127.0.0.1", "port": 8080}), encoding="utf-8")
+        calls: list[tuple[int, bool]] = []
+
+        def fake_alive(pid: int, *, require_llama_server: bool = False) -> bool:
+            calls.append((pid, require_llama_server))
+            # Alive for the initial identity check, gone once termination ran.
+            return len(calls) == 1
+
         with (
-            patch("gguf_run.server._is_pid_running", return_value=True) as mock_alive,
+            patch("gguf_run.server._is_pid_running", side_effect=fake_alive) as mock_alive,
             patch("gguf_run.server._terminate_pid") as mock_kill,
             patch("gguf_run.server.is_port_in_use", return_value=False),
         ):
             stopped = stop_server(state_path=state_path, stop_all_llama_servers=False)
             self.assertEqual(stopped, [7777])
-            mock_alive.assert_called_once_with(7777, require_llama_server=True)
+            mock_alive.assert_any_call(7777, require_llama_server=True)
+            self.assertEqual(calls[0], (7777, True))
             mock_kill.assert_called_once_with(7777)
             self.assertFalse(state_path.exists())
+
+
+    def test_force_kill_rechecks_process_identity(self) -> None:
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=False) as mock_alive,
+            patch("gguf_run.server.os.kill") as mock_kill,
+        ):
+            self.assertFalse(_force_kill_pid(5555))
+            mock_alive.assert_called_once_with(5555, require_llama_server=True)
+            mock_kill.assert_not_called()
+
+        with (
+            patch("gguf_run.server.platform.system", return_value="Linux"),
+            patch("gguf_run.server._is_pid_running", return_value=True),
+            patch("gguf_run.server.os.kill") as mock_kill,
+        ):
+            self.assertTrue(_force_kill_pid(5555))
+            mock_kill.assert_called_once_with(5555, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+    def test_wait_pid_exit_verifies_identity_by_default(self) -> None:
+        with patch("gguf_run.server._is_pid_running", return_value=False) as mock_alive:
+            self.assertTrue(_wait_pid_exit(5555, timeout=0.05))
+            mock_alive.assert_called_with(5555, require_llama_server=True)
+
+    def test_reserved_flags_include_short_port_alias(self) -> None:
+        self.assertEqual(find_reserved_extra_arg(["-p", "9999"]), "-p")
+        self.assertIsNone(find_reserved_extra_arg(["--parallel", "2"]))
+
+    def test_start_server_rejects_negative_wait_ready_seconds(self) -> None:
+        exe = self.tmp_dir / "llama-server.exe"
+        model = self.tmp_dir / "model.gguf"
+        exe.write_bytes(b"exe")
+        model.write_bytes(b"GGUF")
+        with patch("gguf_run.server.is_port_in_use", return_value=False):
+            with self.assertRaisesRegex(ValueError, "wait_ready_seconds"):
+                start_server(
+                    exe,
+                    model,
+                    "Demo",
+                    wait_ready_seconds=-1.0,
+                    state_path=self.tmp_dir / "server.json",
+                    log_path=self.tmp_dir / "server.log",
+                )
+
+    def test_is_port_in_use_probes_every_resolved_address(self) -> None:
+        addrinfos = [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 8080)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 8080, 0, 0)),
+        ]
+        outcomes = iter([1, 0])
+
+        class FakeSocket:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return None
+
+            def settimeout(self, _timeout):
+                return None
+
+            def connect_ex(self, _addr):
+                return next(outcomes)
+
+        with (
+            patch("gguf_run.server.socket.getaddrinfo", return_value=addrinfos),
+            patch("gguf_run.server.socket.socket", side_effect=lambda *_a: FakeSocket()),
+        ):
+            self.assertTrue(is_port_in_use("localhost", 8080))
 
 
 if __name__ == "__main__":

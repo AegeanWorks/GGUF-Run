@@ -28,6 +28,7 @@ from gguf_run.fit import FitEstimate, estimate_fit
 from gguf_run.gguf_meta import GgufMetadata
 from gguf_run.hardware import HardwareInfo, detect_hardware
 from gguf_run.hf_download import (
+    DownloadCancelled,
     HfFile,
     download_hf_gguf_file,
     list_repo_gguf_files,
@@ -2022,6 +2023,17 @@ def launch_gui(
         fetch_busy = [False]
         search_btn: Optional[tk.Button] = None
         fetch_btn: Optional[tk.Button] = None
+        download_buttons: list[tk.Button] = []
+        # The repo that produced files_holder; a download must target this repo.
+        fetched_repo: list[Optional[str]] = [None]
+
+        def _set_download_buttons() -> None:
+            locked = bool(state.get("download_running"))
+            for btn in download_buttons:
+                try:
+                    btn.configure(state="disabled" if locked else "normal")
+                except tk.TclError:
+                    pass
 
         def _set_lookup_buttons() -> None:
             if search_btn is not None:
@@ -2165,6 +2177,21 @@ def launch_gui(
 
             threading.Thread(target=_worker, daemon=True).start()
 
+        def _clear_file_list() -> None:
+            fetched_repo[0] = None
+            files_holder.clear()
+            files_list.delete(0, "end")
+            files_label.configure(text="GGUF files")
+
+        def _on_repo_changed(*_args: Any) -> None:
+            raw = repo_var.get().strip()
+            try:
+                current = parse_repo_id(raw) if raw else None
+            except ValueError:
+                current = None
+            if current != fetched_repo[0]:
+                _clear_file_list()
+
         def _pick_repo(_event: Any = None) -> None:
             sel = repos_list.curselection()
             if sel and 0 <= sel[0] < len(repos_holder):
@@ -2187,8 +2214,7 @@ def launch_gui(
             fetch_busy[0] = True
             _set_lookup_buttons()
             _set_progress(f"Fetching file list for {repo}...", "info")
-            files_list.delete(0, "end")
-            files_holder.clear()
+            _clear_file_list()
             files_label.configure(text=f"GGUF files ({repo})")
 
             def _worker() -> None:
@@ -2210,6 +2236,7 @@ def launch_gui(
                     if err:
                         _set_progress(f"Could not list files: {err}", "error")
                         return
+                    fetched_repo[0] = repo
                     files_holder.extend(found)
                     for f in found:
                         size = f"{f.size_gb:.2f} GB" if f.size_gb is not None else "? GB"
@@ -2236,6 +2263,9 @@ def launch_gui(
             except ValueError as exc:
                 _set_progress(str(exc), "error")
                 return
+            if fetched_repo[0] != repo:
+                _set_progress("Fetch files for this repo first (the file list belongs to another repo).", "warn")
+                return
             dest_text = dest_var.get().strip()
             if not dest_text:
                 _set_progress("Choose a destination folder.", "warn")
@@ -2252,10 +2282,8 @@ def launch_gui(
             state["download_running"] = True
             state["cancel_download"] = False
             _sync_action_states()
+            _set_download_buttons()
             _set_progress(f"Downloading {len(chosen)} file(s) to {dest_dir}...", "info")
-
-            class _DownloadCancelled(Exception):
-                pass
 
             def _worker() -> None:
                 saved: list[Path] = []
@@ -2264,13 +2292,14 @@ def launch_gui(
                 try:
                     for idx, f in enumerate(chosen, start=1):
                         if state.get("cancel_download"):
-                            raise _DownloadCancelled()
+                            raise DownloadCancelled("cancelled before start")
                         last_pct = -1
+                        last_bytes = 0
 
                         def _progress(dl: int, total: Optional[int]) -> None:
-                            nonlocal last_pct
+                            nonlocal last_pct, last_bytes
                             if state.get("cancel_download"):
-                                raise _DownloadCancelled()
+                                raise DownloadCancelled("cancelled during transfer")
                             if total and total > 0:
                                 pct = int(dl * 100 / total)
                                 if pct >= last_pct + 2 or dl == total:
@@ -2281,9 +2310,28 @@ def launch_gui(
                                             _set_progress(text, "info")
 
                                     _ui_call(_upd)
+                            elif dl - last_bytes >= 64 * 1024 * 1024:
+                                last_bytes = dl
+                                text = f"[{idx}/{len(chosen)}] {f.name}: {dl / (1024 ** 3):.2f} GB"
 
-                        saved.append(download_hf_gguf_file(repo, f.name, dest_dir, progress=_progress))
-                except _DownloadCancelled:
+                                def _upd(text: str = text) -> None:
+                                    if state.get("download_win") is win:
+                                        _set_progress(text, "info")
+
+                                _ui_call(_upd)
+
+                        saved.append(
+                            download_hf_gguf_file(
+                                repo,
+                                f.name,
+                                dest_dir,
+                                progress=_progress,
+                                expected_size=f.size_bytes,
+                                expected_sha256=f.sha256,
+                                cancel=lambda: bool(state.get("cancel_download")),
+                            )
+                        )
+                except DownloadCancelled:
                     cancelled = True
                 except Exception as exc:
                     err_text = str(exc)
@@ -2293,6 +2341,28 @@ def launch_gui(
                     state["download_running"] = False
                     state["cancel_download"] = False
                     _sync_action_states()
+                    _set_download_buttons()
+                    resolved_dest = str(dest_dir.expanduser().resolve())
+                    if saved:
+                        # Even a cancelled/partially failed batch delivered files:
+                        # register the folder in memory and persist best-effort so
+                        # the downloaded models appear in the next scan.
+                        current_cfg = state["cfg"]
+                        if resolved_dest not in current_cfg.models_dirs:
+                            new_cfg = replace(
+                                current_cfg,
+                                models_dirs=merge_models_dirs(current_cfg.models_dirs, resolved_dest),
+                                setup_complete=True,
+                            )
+                            state["cfg"] = new_cfg
+                            try:
+                                save_config(new_cfg, path=config_path)
+                                _update_header_badges()
+                            except OSError as exc:
+                                _set_status(f"Downloaded, but could not save models folder: {exc}", "warn")
+                        dest_var.set(resolved_dest)
+                        if state.get("download_win") is win:
+                            _start_background_scan()
                     if cancelled:
                         _set_progress(f"Download cancelled ({len(saved)} file(s) completed).", "warn")
                         _set_status("Download cancelled; partial files kept for resume.", "warn")
@@ -2304,26 +2374,15 @@ def launch_gui(
                             )
                         return
                     if err_text:
-                        _set_progress(f"Download failed: {err_text}", "error")
-                        messagebox.showerror("Download Failed", err_text, parent=win if _widget_alive(win) else root)
+                        saved_note = f" ({len(saved)} file(s) completed first)" if saved else ""
+                        _set_progress(f"Download failed{saved_note}: {err_text}", "error")
+                        messagebox.showerror(
+                            "Download Failed",
+                            f"{err_text}{saved_note}",
+                            parent=win if _widget_alive(win) else root,
+                        )
                         return
                     _set_progress(f"Downloaded {len(saved)} file(s) to {dest_dir}.", "ok")
-                    current_cfg = state["cfg"]
-                    resolved_dest = str(dest_dir.expanduser().resolve())
-                    if resolved_dest not in current_cfg.models_dirs:
-                        new_cfg = replace(
-                            current_cfg,
-                            models_dirs=merge_models_dirs(current_cfg.models_dirs, resolved_dest),
-                            setup_complete=True,
-                        )
-                        try:
-                            save_config(new_cfg, path=config_path)
-                            state["cfg"] = new_cfg
-                        except OSError as exc:
-                            _set_status(f"Downloaded, but could not save models folder: {exc}", "warn")
-                    dest_var.set(resolved_dest)
-                    _update_header_badges()
-                    _start_background_scan()
                     _set_status(f"Downloaded {len(saved)} GGUF file(s) to {resolved_dest}.", "ok")
 
                 _ui_call(_done)
@@ -2336,14 +2395,18 @@ def launch_gui(
         search_btn.pack(side="left")
         fetch_btn = _btn(actions, "Fetch Files", _refresh_files, kind="secondary")
         fetch_btn.pack(side="left", padx=(6, 0))
-        _btn(actions, "Download Selected", lambda: _download_selected(False), kind="primary").pack(side="left", padx=(12, 0))
-        _btn(actions, "Download All", lambda: _download_selected(True), kind="secondary").pack(side="left", padx=(6, 0))
+        download_sel_btn = _btn(actions, "Download Selected", lambda: _download_selected(False), kind="primary")
+        download_sel_btn.pack(side="left", padx=(12, 0))
+        download_all_btn = _btn(actions, "Download All", lambda: _download_selected(True), kind="secondary")
+        download_all_btn.pack(side="left", padx=(6, 0))
+        download_buttons.extend([download_sel_btn, download_all_btn])
         _btn(actions, "Close", _close_download, kind="quiet").pack(side="right")
 
         search_hf_entry.bind("<Return>", lambda _e: _do_search())
         repo_entry.bind("<Return>", lambda _e: _refresh_files())
         repos_list.bind("<<ListboxSelect>>", _pick_repo)
         repos_list.bind("<Double-1>", lambda _e: (_pick_repo(), _refresh_files()))
+        repo_var.trace_add("write", _on_repo_changed)
         try:
             repo_entry.focus_set()
         except tk.TclError:

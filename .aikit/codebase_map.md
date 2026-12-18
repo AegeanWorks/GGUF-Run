@@ -7,10 +7,10 @@
 
 ## 📊 Codebase Metrics
 - **Total Python Modules**: `26`
-- **Total Classes**: `22`
-- **Total Top-Level Functions**: `147`
-- **Total Class Methods**: `94`
-- **Total Source Lines**: `9142`
+- **Total Classes**: `25`
+- **Total Top-Level Functions**: `155`
+- **Total Class Methods**: `123`
+- **Total Source Lines**: `10359`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`26` module(s))
@@ -23,10 +23,11 @@
 ### [`demo.py`](demo.py)
 > *Headless scripted drive: prints WORLD-DELTA lines, no input, exits 0.*
 
-**Size**: `22` lines
+**Size**: `44` lines
 
 **Functions:**
-- `def _parse_seed(argv)`
+- `def _usage()`
+- `def _parse_args(argv)`
 
 ---
 
@@ -47,7 +48,7 @@
 ### [`gguf_run/cli.py`](gguf_run/cli.py)
 > *Interactive and scriptable CLI for gguf-run.*
 
-**Size**: `1190` lines
+**Size**: `1311` lines
 
 **Functions:**
 - `def parse_context_value(raw)` - *Parse context token counts such as '16384', '16k', or '32K'.*
@@ -116,7 +117,7 @@
 ### [`gguf_run/discovery.py`](gguf_run/discovery.py)
 > *Auto-discovery for llama-server binaries and local GGUF model files.*
 
-**Size**: `235` lines
+**Size**: `258` lines
 
 **Functions:**
 - `def _binary_name()`
@@ -125,6 +126,7 @@
 - `def is_runnable_gguf(path)` - *Return True if path is a primary runnable GGUF model (not mmproj or incomplete/secondary shard).*
 - `def _iter_gguf_files(directory, max_files)` - *Walk directory and all subfolders (following symlinks safely) for .gguf files.*
 - `def clear_metadata_cache()`
+- `def _fallback_metadata(path)` - *Best-effort metadata for a file that could not be read (permission, TOCTOU).*
 - `def _read_metadata_cached(path)`
 - `def discover_gguf_models(directories)` - *Recursively discover runnable GGUF models across directories and subfolders.*
 - `def suggest_model_dirs()` - *Return existing common directories on this machine that contain GGUF files.*
@@ -134,7 +136,7 @@
 ### [`gguf_run/fit.py`](gguf_run/fit.py)
 > *VRAM and RAM fit estimation for GGUF models using exact KV-cache math.*
 
-**Size**: `181` lines
+**Size**: `184` lines
 
 **Classes:**
 - `class FitEstimate` - *Memory footprint and hardware fit verdict for a GGUF model at a target context.*
@@ -149,7 +151,7 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `431` lines
+**Size**: `435` lines
 
 **Classes:**
 - `class GgufMetadata` - *Extracted GGUF model metadata used for display and KV-cache VRAM sizing.*
@@ -177,7 +179,7 @@
 ### [`gguf_run/gui.py`](gguf_run/gui.py)
 > *Instant-launch dark-mode native desktop GUI for GGUF-Run (stdlib tkinter/ttk).*
 
-**Size**: `2804` lines
+**Size**: `2867` lines
 
 **Classes:**
 - `class UiQueue` - *Thread-safe callback queue drained on the Tk main thread.*
@@ -228,21 +230,28 @@
 ### [`gguf_run/hf_download.py`](gguf_run/hf_download.py)
 > *Hugging Face Hub GGUF search and streaming download support.*
 
-**Size**: `206` lines
+**Size**: `547` lines
 
 **Classes:**
+- `class DownloadCancelled` - *Raised when a download is cancelled; the .part file is kept for resume.*
+- `class _RestartTransfer` - *Internal signal to discard a stale .part and retry once from byte zero.*
 - `class HfFile` - *One GGUF file inside a Hugging Face repository.*
   - Property `.size_gb`
 - `class _HfHttpsRedirectHandler` - *Allow https redirects only to huggingface.co and its CDN subdomains.*
   - Method `.redirect_request(req, fp, code, msg, headers, newurl)`
 
 **Functions:**
-- `def parse_repo_id(value)` - *Accept 'owner/repo' or a huggingface.co model URL and return the repo id.*
+- `def parse_repo_id(value)` - *Accept 'owner/repo', 'hf.co/owner/repo' or a huggingface.co model URL.*
 - `def _validate_filename(filename)`
+- `def _parse_content_range(value)`
+- `def _sidecar_path(part_path)`
+- `def _read_sidecar(path)`
+- `def _discard_part(part_path, sidecar)`
+- `def _verify_hash(part_path, expected_sha256)` - *Return an error message when the part file is invalid, else None.*
 - `def _http_open(url, timeout, headers)`
 - `def search_hf_gguf_models(query, *, limit, timeout)` - *Search Hugging Face for GGUF model repositories matching query.*
-- `def list_repo_gguf_files(repo_id, *, timeout)` - *Return all .gguf files in a Hugging Face repo with optional sizes.*
-- `def download_hf_gguf_file(repo_id, filename, dest_dir, *, progress, timeout, resume)` - *Download one GGUF file from Hugging Face to dest_dir atomically.*
+- `def list_repo_gguf_files(repo_id, *, timeout)` - *Return all .gguf files in a Hugging Face repo with optional sizes and LFS hashes.*
+- `def download_hf_gguf_file(repo_id, filename, dest_dir, *, progress, timeout, resume, expected_size, expected_sha256, cancel)` - *Download one GGUF file from Hugging Face to dest_dir atomically.*
 - `def select_repo_gguf_files(files)` - *Return the unambiguous default set: the single GGUF or a complete shard set.*
 
 ---
@@ -250,12 +259,13 @@
 ### [`gguf_run/hf_lookup.py`](gguf_run/hf_lookup.py)
 > *Cached, offline-safe Hugging Face Hub metadata lookup for GGUF models.*
 
-**Size**: `266` lines
+**Size**: `300` lines
 
 **Classes:**
 - `class HfModelInfo` - *Cached metadata fetched from the Hugging Face Hub API.*
 - `class _SameHostHttpsRedirectHandler` - *Allow redirects only within https://huggingface.co/.*
   - Method `.redirect_request(req, fp, code, msg, headers, newurl)`
+- `class FetchError` - *Transient Hugging Face lookup failure (network, 5xx/429, malformed reply).*
 
 **Functions:**
 - `def default_hf_cache_path()`
@@ -273,7 +283,7 @@
 ### [`gguf_run/server.py`](gguf_run/server.py)
 > *Detached llama-server process management, port probing, and /health readiness.*
 
-**Size**: `500` lines
+**Size**: `545` lines
 
 **Classes:**
 - `class ServerHandle` - *Running llama-server metadata.*
@@ -284,12 +294,13 @@
 - `def default_log_path()`
 - `def _url_host(host)`
 - `def is_port_in_use(host, port)` - *Return True if a TCP listener is accepting connections on host:port.*
+- `def _no_proxy_opener()`
 - `def check_health(host, port, timeout)` - *Query llama-server /health endpoint.*
 - `def _load_state(state_path)`
 - `def _is_pid_running(pid, *, require_llama_server)`
 - `def _terminate_pid(pid)`
-- `def _wait_pid_exit(pid, timeout)`
-- `def _force_kill_pid(pid)`
+- `def _wait_pid_exit(pid, timeout, *, require_llama_server)`
+- `def _force_kill_pid(pid)` - *SIGKILL `pid` only after re-verifying it is still the tracked llama-server.*
 - `def stop_server(host, port, state_path, stop_all_llama_servers)` - *Stop the tracked llama-server (and optionally any stray llama-server processes).*
 - `def get_server_status(host, port, state_path, *, health_timeout)` - *Return a status dictionary for the currently running llama-server.*
 - `def _tail_log(log_path, max_lines, max_bytes)`
@@ -351,7 +362,7 @@
 ### [`tests/test_cli.py`](tests/test_cli.py)
 > *Unit and CLI integration tests for gguf_run.cli.*
 
-**Size**: `192` lines
+**Size**: `275` lines
 
 **Classes:**
 - `class TestCli`
@@ -365,13 +376,17 @@
   - Method `.test_setup_opencode_uses_explicit_ctx_flag()`
   - Method `.test_gui_conflict_and_tclerror_fallback()`
   - Method `.test_prompt_models_dirs_eof_keeps_config()`
+  - Method `.test_cli_mode_and_gui_flag_conflicts()`
+  - Method `.test_parse_gpu_layers_rejects_negative()`
+  - Method `.test_cli_flag_forces_interactive_mode_without_tty()`
+  - Method `.test_cli_launch_catches_value_error_from_server()`
 
 ---
 
 ### [`tests/test_discovery_config_sync.py`](tests/test_discovery_config_sync.py)
 > *Unit tests for GGUF discovery, atomic config persistence, and OpenCode sync.*
 
-**Size**: `298` lines
+**Size**: `321` lines
 
 **Classes:**
 - `class TestDiscoveryConfigSync`
@@ -386,19 +401,21 @@
   - Method `.test_opencode_status_reports_invalid_json_and_unsupported_schema()`
   - Method `.test_opencode_sync_updates_duplicate_aliases_and_skips_noop_writes()`
   - Method `.test_opencode_reload_failure_is_reported_in_message()`
+  - Method `.test_discovery_survives_unreadable_metadata()`
 
 ---
 
 ### [`tests/test_fit_and_hardware.py`](tests/test_fit_and_hardware.py)
 > *Unit tests for VRAM/RAM fit estimation and hardware parsing.*
 
-**Size**: `96` lines
+**Size**: `110` lines
 
 **Classes:**
 - `class TestFitAndHardware`
   - Method `._sample_meta(size_gb, sliding_window)`
   - Method `.test_exact_kv_cache_math_and_sliding_window()`
   - Method `.test_fit_verdicts()`
+  - Method `.test_unknown_layers_do_not_claim_partial_offload_with_ngl_zero()`
   - Method `.test_parse_llama_list_devices()`
 
 ---
@@ -406,7 +423,7 @@
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `110` lines
+**Size**: `126` lines
 
 **Classes:**
 - `class TestGgufMeta`
@@ -415,6 +432,7 @@
   - Method `.test_large_tokenizer_array_before_model_keys_keeps_metadata()`
   - Method `.test_truncated_kv_salvages_parsed_metadata()`
   - Method `.test_falls_back_cleanly_on_non_gguf_file()`
+  - Method `.test_oversized_kept_string_stays_stream_aligned()`
 
 **Functions:**
 - `def _pack_gguf_str(text)`
@@ -458,7 +476,7 @@
 ### [`tests/test_hf_download.py`](tests/test_hf_download.py)
 > *Unit tests for Hugging Face GGUF search and download helpers.*
 
-**Size**: `140` lines
+**Size**: `417` lines
 
 **Classes:**
 - `class _FakeResponse`
@@ -474,13 +492,27 @@
   - Method `.test_select_repo_files_handles_single_and_shards()`
   - Method `.test_cli_hf_search_and_download()`
   - Method `.test_cli_download_requires_destination()`
+  - Method `.test_parse_repo_id_variants_and_errors()`
+  - Method `.test_validate_filename_rejects_windows_unsafe_names()`
+  - Method `.test_list_repo_reads_lfs_hash_and_size()`
+  - Method `.test_select_repo_files_rejects_incomplete_or_ambiguous_shards()`
+  - Method `.test_resume_uses_matching_content_range_and_hash()`
+  - Method `.test_stale_part_from_other_file_or_size_is_discarded()`
+  - Method `.test_416_restarts_from_zero_once()`
+  - Method `.test_non_gguf_body_and_sha_mismatch_are_rejected()`
+  - Method `.test_incomplete_download_keeps_part_for_resume()`
+  - Method `.test_cancel_callback_keeps_part_and_raises_cancelled()`
+  - Method `.test_cli_download_interprets_http_errors_with_hints()`
+  - Method `.test_cli_download_save_dir_persists_models_dir_and_dest()`
+  - Method `.test_cli_download_flag_validation()`
+  - Method `.test_choose_hf_files_rejects_ambiguous_basenames()`
 
 ---
 
 ### [`tests/test_hf_lookup.py`](tests/test_hf_lookup.py)
 > *Unit tests for model type classification and cached Hugging Face lookup.*
 
-**Size**: `98` lines
+**Size**: `156` lines
 
 **Classes:**
 - `class TestHfLookupAndModelTypes`
@@ -489,13 +521,16 @@
   - Method `.test_classify_model_type_from_headers_and_hf_pipeline()`
   - Method `.test_enrich_models_uses_and_persists_cache()`
   - Method `.test_enrich_models_caches_misses_to_avoid_repeat_network_stalls()`
+  - Method `.test_transient_fetch_errors_are_not_cached()`
+  - Method `.test_http_get_json_distinguishes_404_from_transient_errors()`
+  - Method `.test_fetch_model_info_propagates_transient_error()`
 
 ---
 
 ### [`tests/test_server.py`](tests/test_server.py)
 > *Mocked unit tests for gguf_run.server lifecycle, PID checks, and health probing.*
 
-**Size**: `178` lines
+**Size**: `268` lines
 
 **Classes:**
 - `class TestServerLifecycle`
@@ -507,6 +542,11 @@
   - Method `.test_start_server_early_exit_cleans_state_and_raises_with_tail()`
   - Method `.test_get_server_status_rejects_bool_port_and_tail_log_seeks()`
   - Method `.test_stop_server_only_kills_verified_tracked_pid_by_default()`
+  - Method `.test_force_kill_rechecks_process_identity()`
+  - Method `.test_wait_pid_exit_verifies_identity_by_default()`
+  - Method `.test_reserved_flags_include_short_port_alias()`
+  - Method `.test_start_server_rejects_negative_wait_ready_seconds()`
+  - Method `.test_is_port_in_use_probes_every_resolved_address()`
 
 ---
 

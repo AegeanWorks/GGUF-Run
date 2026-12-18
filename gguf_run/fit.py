@@ -128,13 +128,16 @@ def estimate_fit(
     if not hw.unified_memory and hw.free_vram_gb >= 1.5 and combined_free >= total_gb and weights_gb > 0:
         max_ctx = _max_context_for_budget(meta, combined_free, kv_bytes_per_elem=kv_bytes_per_elem)
         if meta.block_count is None:
+            # Without header layer counts there is no safe partial-offload
+            # number to emit; report the CPU/RAM verdict instead of a
+            # "partial GPU" label paired with ngl=0.
             return FitEstimate(
                 weights_gb=weights_gb,
                 kv_cache_gb=kv_gb,
                 overhead_gb=overhead_gb,
                 total_gb=total_gb,
-                status="partial_offload",
-                status_label="partial GPU (auto)",
+                status="cpu_only",
+                status_label="CPU/RAM only (unknown layers)",
                 recommended_gpu_layers=0,
                 max_fit_context=max_ctx,
                 exact_kv=exact_kv,

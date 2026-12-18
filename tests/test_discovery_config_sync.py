@@ -293,6 +293,29 @@ class TestDiscoveryConfigSync(unittest.TestCase):
         self.assertIn("exited 2", msg)
         self.assertIn("reload exploded", msg)
 
+    def test_discovery_survives_unreadable_metadata(self) -> None:
+        payload = build_synthetic_gguf([("general.name", 8, _pack_gguf_str("Good Model"))])
+        good = self.tmp_dir / "good-Q4_K_M.gguf"
+        broken = self.tmp_dir / "broken-Q8_0.gguf"
+        good.write_bytes(payload)
+        broken.write_bytes(payload)
+
+        def fake_read(path: Path):
+            if path.name == "broken-Q8_0.gguf":
+                raise OSError("permission denied")
+            from gguf_run.gguf_meta import read_gguf_metadata as real_read
+
+            return real_read(path)
+
+        with patch("gguf_run.discovery.read_gguf_metadata", side_effect=fake_read):
+            models = discover_gguf_models([self.tmp_dir])
+        names = {m.path.name: m for m in models}
+        self.assertIn("good-Q4_K_M.gguf", names)
+        self.assertIn("broken-Q8_0.gguf", names)
+        self.assertEqual(names["good-Q4_K_M.gguf"].display_name, "Good Model")
+        self.assertFalse(names["broken-Q8_0.gguf"].header_parsed)
+        self.assertEqual(names["broken-Q8_0.gguf"].display_name, "broken-Q8_0")
+
 
 if __name__ == "__main__":
     unittest.main()
