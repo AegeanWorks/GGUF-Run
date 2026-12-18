@@ -9,8 +9,8 @@
 - **Total Python Modules**: `28`
 - **Total Classes**: `31`
 - **Total Top-Level Functions**: `190`
-- **Total Class Methods**: `259`
-- **Total Source Lines**: `15233`
+- **Total Class Methods**: `260`
+- **Total Source Lines**: `15250`
 
 ## 🧭 Map Coverage
 - **Indexed**: python (`28` module(s))
@@ -160,7 +160,7 @@
 ### [`gguf_run/gguf_meta.py`](gguf_run/gguf_meta.py)
 > *Pure-Python GGUF v2/v3 header reader for fast, offline model metadata extraction.*
 
-**Size**: `693` lines
+**Size**: `694` lines
 
 **Classes:**
 - `class _MemoryCursor` - *Minimal read-only file-like cursor over an in-memory header buffer.*
@@ -258,7 +258,7 @@
 ### [`gguf_run/hf_download.py`](gguf_run/hf_download.py)
 > *Hugging Face Hub GGUF search and streaming download support.*
 
-**Size**: `753` lines
+**Size**: `751` lines
 
 **Classes:**
 - `class DownloadCancelled` - *Raised when a download is cancelled; the .part file is kept for resume.*
@@ -536,7 +536,7 @@
 ### [`tests/test_gguf_meta.py`](tests/test_gguf_meta.py)
 > *Unit tests for the pure-Python GGUF v2/v3 header reader.*
 
-**Size**: `431` lines
+**Size**: `442` lines
 
 **Classes:**
 - `class TestGgufMeta`
@@ -557,6 +557,7 @@
   - Method `.test_truncated_or_malformed_preamble_is_not_header_parsed()`
   - Method `.test_header_parser_resumes_across_feeds_without_double_budget()`
   - Method `.test_header_parser_stops_on_malformed_value()`
+  - Method `.test_short_header_read_returns_unparsed_fallback()`
   - Method `.test_memory_cursor_semantics_and_budget()`
 
 **Functions:**
@@ -605,7 +606,7 @@
 ### [`tests/test_hf_download.py`](tests/test_hf_download.py)
 > *Unit tests for Hugging Face GGUF search and download helpers.*
 
-**Size**: `789` lines
+**Size**: `796` lines
 
 **Classes:**
 - `class _FakeResponse`
