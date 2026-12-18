@@ -22,46 +22,6 @@
   "checkpoints": [
     {
       "agent": "kilo:t3",
-      "delivery": {
-        "forced": false,
-        "roots": [
-          ""
-        ]
-      },
-      "description": "Task 'T25' completed successfully.",
-      "head": "5303151128871570f4335b763f878adc8ae36bb5",
-      "phase": "completed",
-      "phase_num": 5,
-      "status": "completed",
-      "task_id": "T25",
-      "timestamp": 1797585144.44327,
-      "timestamp_str": "2026-12-18 12:12:24"
-    },
-    {
-      "agent": "kilo:t3",
-      "description": "Apply round-2 CLI-e2e and security review fixes: --stop-all alone stops; --opencode-config and --no-reload wired through setup/sync/menu; CLI handles DownloadCancelled and prints non-TTY progress; --save-dir persists resolved download dest; sanitize terminal control chars in GGUF names/fallback, TUI render_box and HF CLI output; GGUF aggregate skip/kept/element budgets and 512-byte key cap; drop CWD/bin llama-server discovery; .part lock/symlink/hardlink safety, sidecar/cache/config/opencode size caps, hf.co redirect allowlist, superscript reserved names, extract_hf_repo_id dot-segment rejection, alias prune scoped to managed provider; /health rejects redirects; _terminate_pid re-verifies PID; server log 0600 + tail redaction; GUI log open restricted to config dir; 20+ new tests",
-      "files_affected": [],
-      "impact_assessment": {
-        "benefits": "Scripts can stop servers with --stop-all directly; OpenCode sync is testable/targetable without touching real home config; cancelled downloads map to exit 130; untrusted metadata cannot inject terminal escapes or stall/OOM the scanner; downloads cannot clobber hardlinked/symlinked files or race each other; probes/PID checks/log paths are hardened",
-        "mitigation": "all changes in gguf-run modules/tests/README; 195 unit tests pass; 6/6 AIKit gates pass; no external dependencies",
-        "risks": "contract: --stop-all alone implies --stop; new --opencode-config/--no-reload flags; non-TTY downloads emit percentage lines; CWD/bin/llama-server no longer auto-discovered; .part lock file and symlink/hardlink rejection; oversized (>8MiB) config/opencode/cache/sidecar files ignored; download redirects to bare hf.co allowed; environment: unchanged; dependency: stdlib only; concurrency: per-target exclusive lock file serializes same-file downloads, HF enrichment pool shutdown(wait=False) returns at deadline; state: lock file .<name>.lock created/removed per download, no schema change",
-        "why": "Apply verified findings from the GGUF-Run round-2 CLI/download e2e and security/OS-boundary review subagents"
-      },
-      "phase": "phase 2",
-      "phase_num": 2,
-      "status": "in_progress",
-      "task_id": "T26",
-      "timestamp": 1797587748.95492,
-      "timestamp_str": "2026-12-18 12:55:48",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
-    {
-      "agent": "kilo:t3",
       "checklists": "passed",
       "description": "[1/1] 6/6 AIKit gates passed (195 tests); CLI e2e and security review fixes verified",
       "files_affected": [],
@@ -367,6 +327,30 @@
       "task_id": "reforge:run-1",
       "timestamp": 1797623678.00891,
       "timestamp_str": "2026-12-18 22:54:38"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 4: run-1 stage 4: window 39, 12 commit(s), 20 file(s) reviewed (unreviewed), 0 finding(s), 0 repaired, empty — nothing to commit",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 4",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623784.34554,
+      "timestamp_str": "2026-12-18 22:56:24"
+    },
+    {
+      "agent": "reforge",
+      "description": "Reforge stage 4: stage 4 host review reviewed; run active; coverage 90/90",
+      "files_affected": [],
+      "operator_task": "T29",
+      "phase": "reforge stage 4",
+      "phase_num": 3,
+      "status": "in_progress",
+      "task_id": "reforge:run-1",
+      "timestamp": 1797623944.96651,
+      "timestamp_str": "2026-12-18 22:59:04"
     }
   ],
   "version": 1
