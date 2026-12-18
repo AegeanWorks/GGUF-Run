@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import ipaddress
 import logging
 import os
 from pathlib import Path
 import platform
 import queue
+import re
 import shlex
 import subprocess
 import threading
@@ -33,7 +35,13 @@ from gguf_run.hf_download import (
     search_hf_gguf_models,
 )
 from gguf_run.hf_lookup import default_hf_cache_path, enrich_models_with_hf
-from gguf_run.server import default_log_path, get_server_status, start_server, stop_server
+from gguf_run.server import (
+    default_log_path,
+    find_reserved_extra_arg,
+    get_server_status,
+    start_server,
+    stop_server,
+)
 
 BG_ROOT = "#0f111a"
 BG_CARD = "#171a26"
@@ -44,9 +52,12 @@ FG_TEXT = "#f8fafc"
 FG_MUTED = "#b6c2d6"
 FG_DIM = "#a3aec2"
 ACCENT = "#a466f5"
-ACCENT_HOVER = "#b682fa"
-ACCENT_ACTIVE = "#7c3aed"
+ACCENT_HOVER = "#8452e8"
+ACCENT_ACTIVE = "#6d28d9"
 ACCENT_SOFT = "#c4a0ff"
+ACCENT_BG = "#7c3aed"  # primary button / active pill background (white text >= 5.7:1)
+MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
+_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)(?:([+-]\d+)([+-]\d+))?$")
 GREEN = "#22c55e"
 GREEN_SOFT = "#86efac"
 YELLOW = "#eab308"
@@ -74,15 +85,20 @@ class UiQueue:
     def post(self, fn: Callable[[], Any]) -> None:
         self._q.put(fn)
 
-    def drain(self, call: Callable[[Callable[[], Any]], None]) -> int:
+    def drain(
+        self,
+        call: Callable[[Callable[[], Any]], None],
+        max_callbacks: Optional[int] = None,
+    ) -> int:
         count = 0
-        while True:
+        while max_callbacks is None or count < max_callbacks:
             try:
                 fn = self._q.get_nowait()
             except queue.Empty:
                 return count
             call(fn)
             count += 1
+        return count
 
 
 @dataclass(frozen=True)
@@ -113,7 +129,67 @@ def parse_ctx_text(raw: str) -> Optional[int]:
     if not text.isdigit():
         return None
     val = int(text) * mult
-    return val if val >= 512 else None
+    return val if 512 <= val <= MAX_CONTEXT_TOKENS else None
+
+
+def merge_models_dirs(existing: tuple[str, ...] | list[str], new_dir: str) -> tuple[str, ...]:
+    """Append a folder to the configured list, preserving order and deduplicating."""
+    merged: list[str] = []
+    for item in (*existing, new_dir):
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in merged:
+            merged.append(cleaned)
+    return tuple(merged)
+
+
+def normalize_bind_host(raw: str) -> Optional[str]:
+    """Validate a bind host from a Settings entry; returns the stored value.
+
+    Empty input defaults to 127.0.0.1. Bracketed IPv6 like `[::1]` is accepted
+    and stored without brackets (llama-server receives the bare address). Returns
+    None for invalid input.
+    """
+    text = raw.strip()
+    if not text:
+        return "127.0.0.1"
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    if not text or any(ch.isspace() for ch in text):
+        return None
+    if ":" in text:
+        try:
+            ipaddress.IPv6Address(text)
+        except ValueError:
+            return None
+        return text
+    if not all(ch.isalnum() or ch in ".-_" for ch in text):
+        return None
+    return text
+
+
+def clamp_geometry(geometry: str, screen_w: int, screen_h: int) -> str:
+    """Keep a restored window geometry on screen (clamp size, pull off-screen origins)."""
+    match = _GEOMETRY_RE.match(geometry)
+    if not match:
+        return geometry
+    width = max(320, min(int(match.group(1)), max(320, screen_w)))
+    height = max(240, min(int(match.group(2)), max(240, screen_h)))
+    if match.group(3) is None:
+        return f"{width}x{height}"
+    raw_x = int(match.group(3))
+    raw_y = int(match.group(4))
+    x = 0 if width >= screen_w else max(0, min(raw_x, screen_w - width))
+    y = 0 if height >= screen_h else max(0, min(raw_y, screen_h - height))
+    return f"{width}x{height}{x:+d}{y:+d}"
+
+
+def resolve_download_dirs(existing: tuple[str, ...] | list[str], dest: Path) -> tuple[str, ...]:
+    """Add a download destination to the configured model folders if missing."""
+    resolved = str(dest.expanduser().resolve())
+    current = tuple(existing)
+    if resolved in current:
+        return current
+    return merge_models_dirs(current, resolved)
 
 
 def resolve_ctx_text(raw: str, default_ctx: int) -> int:
@@ -294,9 +370,22 @@ def launch_gui(
         dpi = max(1.0, round(root.winfo_fpixels("1i") / 96.0, 2))
     except Exception:
         dpi = 1.0
-    initial_geometry = cfg.window_geometry or f"{int(1180 * dpi)}x{int(760 * dpi)}"
+    default_width = int(1180 * dpi)
+    default_height = int(760 * dpi)
+    initial_geometry = cfg.window_geometry or f"{default_width}x{default_height}"
+    min_width = int(960 * dpi)
+    min_height = int(620 * dpi)
+    try:
+        screen_w = int(root.winfo_screenwidth())
+        screen_h = int(root.winfo_screenheight())
+    except Exception:
+        screen_w, screen_h = 0, 0
+    if screen_w > 0 and screen_h > 0:
+        initial_geometry = clamp_geometry(initial_geometry, screen_w, screen_h)
+        min_width = min(min_width, max(320, screen_w))
+        min_height = min(min_height, max(240, screen_h))
     root.geometry(initial_geometry)
-    root.minsize(int(960 * dpi), int(620 * dpi))
+    root.minsize(min_width, min_height)
 
     sys_name = platform.system().lower()
     preferred_family = "Segoe UI" if sys_name == "windows" else ("SF Pro Text" if sys_name == "darwin" else "DejaVu Sans")
@@ -376,6 +465,7 @@ def launch_gui(
         "settings_win": None,
         "download_win": None,
         "download_running": False,
+        "cancel_download": False,
         "closing": False,
         "refreshing_table": False,
         "link_running": False,
@@ -390,6 +480,7 @@ def launch_gui(
         "log_window": None,
         "log_after_id": None,
         "log_last_content": None,
+        "log_last_stamp": None,
     }
 
     def _alive() -> bool:
@@ -413,15 +504,21 @@ def launch_gui(
             return
         state["ui_queue"].post(fn)
 
+    MAX_UI_CALLBACKS_PER_TICK = 200
+
     def _drain_ui_queue() -> None:
         if state["closing"] or not _alive():
             return
+        drained = 0
         try:
-            state["ui_queue"].drain(_safe)
+            drained = state["ui_queue"].drain(_safe, MAX_UI_CALLBACKS_PER_TICK)
         finally:
             if not state["closing"] and _alive():
+                # Yield back to Tk after a full batch so a callback storm cannot
+                # freeze redraws; otherwise poll at the normal cadence.
+                delay = 10 if drained >= MAX_UI_CALLBACKS_PER_TICK else 30
                 try:
-                    state["ui_poll_id"] = root.after(30, _drain_ui_queue)
+                    state["ui_poll_id"] = root.after(delay, _drain_ui_queue)
                 except tk.TclError:
                     state["ui_poll_id"] = None
 
@@ -462,7 +559,7 @@ def launch_gui(
         font: Any = None,
     ) -> tk.Button:
         kinds = {
-            "primary": (ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, "#ffffff", 16, 7, button_bold_font),
+            "primary": (ACCENT_BG, ACCENT_HOVER, ACCENT_ACTIVE, "#ffffff", 16, 7, button_bold_font),
             "secondary": (BG_INPUT, "#2b3149", BORDER, FG_TEXT, 10, 5, button_font),
             "quiet": (BG_CARD, "#222739", BG_INPUT, FG_MUTED, 8, 4, meta_font),
             "danger": ("#3b1717", "#5c1f1f", "#7f1d1d", RED_SOFT, 10, 5, button_font),
@@ -566,7 +663,7 @@ def launch_gui(
         state["type_filter"] = kind
         for key, btn in type_buttons.items():
             if key == kind:
-                _style_button(btn, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
+                _style_button(btn, ACCENT_BG, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
             else:
                 _style_button(btn, BG_INPUT, "#2b3149", BORDER, fg=FG_TEXT)
         _refresh_table()
@@ -576,7 +673,7 @@ def launch_gui(
         b = _btn(type_bar, lbl, lambda k=kind: _set_type_filter(k), kind="pill")
         b.pack(side="left", padx=2)
         if kind == "all":
-            _style_button(b, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
+            _style_button(b, ACCENT_BG, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
         type_buttons[kind] = b
 
     settings_btn = _btn(toolbar, "Settings", lambda: _open_settings_dialog(), kind="secondary")
@@ -748,8 +845,11 @@ def launch_gui(
     gpu_var = tk.StringVar(value="Auto")
 
     tk.Label(options_row, text="Context", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 4))
+    ctx_preset_buttons: list[tk.Button] = []
     for preset in ("8k", "16k", "32k", "64k"):
-        _btn(options_row, preset, lambda p=preset: _set_ctx_preset(p), kind="pill").pack(side="left", padx=1)
+        preset_btn = _btn(options_row, preset, lambda p=preset: _set_ctx_preset(p), kind="pill")
+        preset_btn.pack(side="left", padx=1)
+        ctx_preset_buttons.append(preset_btn)
     ctx_entry = tk.Entry(
         options_row,
         textvariable=ctx_var,
@@ -768,7 +868,7 @@ def launch_gui(
     ctx_hint_label = tk.Label(options_row, text="", bg=BG_CARD, fg=RED, font=small_font)
     ctx_hint_label.pack(side="left", padx=(0, 8))
 
-    tk.Checkbutton(
+    flash_check = tk.Checkbutton(
         options_row,
         text="Flash Attn",
         variable=flash_var,
@@ -783,7 +883,8 @@ def launch_gui(
         takefocus=1,
         cursor="hand2",
         font=meta_font,
-    ).pack(side="left", padx=(0, 10))
+    )
+    flash_check.pack(side="left", padx=(0, 10))
 
     tk.Label(options_row, text="GPU layers", bg=BG_CARD, fg=FG_MUTED, font=meta_font).pack(side="left", padx=(0, 4))
     gpu_entry = tk.Entry(
@@ -826,8 +927,19 @@ def launch_gui(
         font=meta_font,
         anchor="w",
         justify="left",
+        wraplength=max(300, int(1100 * dpi)),
     )
     status_label.pack(fill="x", pady=(8, 0))
+
+    def _on_root_configure(event: Any) -> None:
+        if event.widget is not root or not _alive():
+            return
+        try:
+            status_label.configure(wraplength=max(300, int(event.width) - 48))
+        except tk.TclError:
+            pass
+
+    root.bind("<Configure>", _on_root_configure, add="+")
 
     def _set_status(message: str, kind: str = "muted") -> None:
         colors = {"muted": FG_MUTED, "info": CYAN, "ok": GREEN_SOFT, "warn": YELLOW, "error": RED}
@@ -839,7 +951,7 @@ def launch_gui(
         parsed = parse_ctx_text(raw)
         if parsed is None:
             if raw.strip():
-                return state["cfg"].default_ctx, "Invalid context (min 512, e.g. 16k)"
+                return state["cfg"].default_ctx, "Invalid context (512-4194304, e.g. 16k)"
             return state["cfg"].default_ctx, None
         return parsed, None
 
@@ -847,6 +959,8 @@ def launch_gui(
         return _ctx_state()[0]
 
     def _commit_ctx() -> bool:
+        if state["closing"] or not _alive():
+            return False
         _ctx, err = _ctx_state()
         if err:
             ctx_hint_label.configure(text=err, fg=RED)
@@ -908,6 +1022,15 @@ def launch_gui(
         for widget in (launch_btn, settings_btn, refresh_btn, browse_btn, download_btn):
             widget.configure(state=normal_or_disabled)
         oc_pill_btn.configure(state="disabled" if locked else "normal")
+        # Lock the dock controls while an operation owns the model/server:
+        # changing ctx/gpu/flash mid-launch would recompute fits and UI state
+        # for options the worker already captured.
+        for widget in (*ctx_preset_buttons, flash_check):
+            widget.configure(state=normal_or_disabled)
+        for widget in type_buttons.values():
+            widget.configure(state=normal_or_disabled)
+        for widget in (ctx_entry, gpu_entry):
+            widget.configure(state="disabled" if locked else "normal")
         launch_active = busy and state.get("busy_kind") == "launch"
         if busy:
             stop_btn.configure(state="normal" if (launch_active and not linking) else "disabled")
@@ -1153,16 +1276,25 @@ def launch_gui(
             os.startfile(str(target))  # type: ignore[attr-defined]
             return
         opener = ["open", str(target)] if sys_lower == "darwin" else ["xdg-open", str(target)]
-        threading.Thread(
-            target=lambda: subprocess.run(
-                opener,
-                timeout=5.0,
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ),
-            daemon=True,
-        ).start()
+
+        def _launch_opener() -> None:
+            error_text: Optional[str] = None
+            try:
+                result = subprocess.run(
+                    opener,
+                    timeout=5.0,
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if result.returncode != 0:
+                    error_text = f"{opener[0]} exited with status {result.returncode}"
+            except Exception as exc:
+                error_text = str(exc)
+            if error_text is not None:
+                _ui_call(lambda: _set_status(f"Could not open folder: {error_text}", "error"))
+
+        threading.Thread(target=_launch_opener, daemon=True).start()
 
     def _reveal_selected() -> None:
         meta = _get_selected_meta()
@@ -1217,6 +1349,7 @@ def launch_gui(
         win.transient(root)
         state["log_window"] = win
         state["log_last_content"] = None
+        state["log_last_stamp"] = None
         log_path_var = tk.StringVar(value=f"Log: {state['last_log_path']}")
         top = tk.Frame(win, bg=BG_CARD, padx=12, pady=10)
         top.pack(fill="x")
@@ -1249,6 +1382,7 @@ def launch_gui(
                     win.after_cancel(aid)
                 except tk.TclError:
                     pass
+            _prune_button_colors()
             try:
                 win.destroy()
             except tk.TclError:
@@ -1257,28 +1391,40 @@ def launch_gui(
         def _refresh_log() -> None:
             if state.get("log_window") is not win or not _widget_alive(win):
                 return
-            current_path = state.get("last_log_path") or str(default_log_path())
-            log_path_var.set(f"Log: {current_path}")
             try:
-                minimized = bool(win.state() == "iconic")
-            except tk.TclError:
-                minimized = False
-            content = state.get("log_last_content") if minimized else read_log_tail(Path(current_path), max_lines=250, max_bytes=65536)
-            if content != state.get("log_last_content"):
-                state["log_last_content"] = content
+                current_path = state.get("last_log_path") or str(default_log_path())
+                log_path_var.set(f"Log: {current_path}")
                 try:
+                    minimized = bool(win.state() == "iconic")
+                except tk.TclError:
+                    minimized = False
+                content = state.get("log_last_content")
+                if not minimized:
+                    try:
+                        stat = Path(current_path).stat()
+                        stamp: Any = (stat.st_mtime_ns, stat.st_size)
+                    except OSError:
+                        stamp = None
+                    if stamp is None or stamp != state.get("log_last_stamp"):
+                        content = read_log_tail(Path(current_path), max_lines=250, max_bytes=65536)
+                        state["log_last_stamp"] = stamp
+                if content != state.get("log_last_content"):
+                    state["log_last_content"] = content
                     text_widget.configure(state="normal")
                     text_widget.delete("1.0", "end")
                     text_widget.insert("end", content or "(log file is empty or not created yet)")
                     text_widget.configure(state="disabled")
                     text_widget.see("end")
-                except tk.TclError:
-                    return
-            if state.get("log_window") is win:
-                try:
-                    state["log_after_id"] = win.after(700, _refresh_log)
-                except tk.TclError:
-                    pass
+            except tk.TclError:
+                pass
+            finally:
+                # Always reschedule while the window lives: an exception in one
+                # refresh must not permanently freeze log tailing.
+                if state.get("log_window") is win and _widget_alive(win):
+                    try:
+                        state["log_after_id"] = win.after(700, _refresh_log)
+                    except tk.TclError:
+                        pass
 
         def _copy_log_path() -> None:
             current = state.get("last_log_path") or str(default_log_path())
@@ -1315,7 +1461,10 @@ def launch_gui(
         if not picked:
             return
         resolved = str(Path(picked).expanduser().resolve())
-        new_cfg = replace(state["cfg"], models_dirs=(resolved,), setup_complete=True)
+        # Append to the configured folders (like Settings '+' and downloads)
+        # instead of silently replacing a multi-folder setup.
+        merged_dirs = merge_models_dirs(state["cfg"].models_dirs, resolved)
+        new_cfg = replace(state["cfg"], models_dirs=merged_dirs, setup_complete=True)
         try:
             save_config(new_cfg, path=config_path)
         except OSError as exc:
@@ -1327,7 +1476,7 @@ def launch_gui(
         state["type_filter"] = "all"
         for key, btn in type_buttons.items():
             if key == "all":
-                _style_button(btn, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
+                _style_button(btn, ACCENT_BG, ACCENT_HOVER, ACCENT_ACTIVE, fg="#ffffff")
             else:
                 _style_button(btn, BG_INPUT, "#2b3149", BORDER, fg=FG_TEXT)
         _update_header_badges()
@@ -1340,7 +1489,12 @@ def launch_gui(
         _browse_models_folder()
 
     def _start_background_scan() -> None:
-        if state["closing"] or state["busy"] or state["link_running"]:
+        if state["closing"]:
+            return
+        if state["busy"] or state["link_running"]:
+            # Remember the request: _set_busy(False) / link completion re-runs it
+            # instead of silently dropping a Refresh or post-settings rescan.
+            state["rescan_pending"] = True
             return
         if state.get("scan_inflight"):
             state["rescan_pending"] = True
@@ -1370,7 +1524,10 @@ def launch_gui(
                     def _save_suggested() -> None:
                         if state["closing"] or state["scan_gen"] != gen or state["cfg"].models_dirs:
                             return
-                        new_cfg = replace(state["cfg"], models_dirs=(str(suggested[0]),), setup_complete=True)
+                        # Persist every suggested folder (deduplicated), not only
+                        # the first, so a user with multiple model roots keeps them.
+                        suggested_dirs = tuple(dict.fromkeys(str(p) for p in suggested))
+                        new_cfg = replace(state["cfg"], models_dirs=suggested_dirs, setup_complete=True)
                         try:
                             save_config(new_cfg, path=config_path)
                         except OSError:
@@ -1538,6 +1695,11 @@ def launch_gui(
                 if not ok:
                     dlg_parent = parent if parent is not None and _widget_alive(parent) else root
                     messagebox.showerror("OpenCode / T3 Bridge", msg, parent=dlg_parent)
+                # Drain a rescan requested while linking; _set_busy does the same
+                # after launch/stop, but link completion does not go through it.
+                if state.get("rescan_pending") and not state["busy"] and not state["closing"]:
+                    state["rescan_pending"] = False
+                    _start_background_scan()
 
             _ui_call(_done)
 
@@ -1826,6 +1988,7 @@ def launch_gui(
                 _set_status("Download in progress; wait for it to finish.", "warn")
                 return
             state["download_win"] = None
+            _prune_button_colors()
             try:
                 win.destroy()
             except tk.TclError:
@@ -1851,6 +2014,26 @@ def launch_gui(
         dest_var = tk.StringVar(value=c.models_dirs[0] if c.models_dirs else "")
         files_holder: list[HfFile] = []
         repos_holder: list[str] = []
+        # Monotonic generations + in-flight flags: a slow earlier search/list can
+        # never append duplicate entries into a list a newer request cleared.
+        repos_gen = [0]
+        files_gen = [0]
+        search_busy = [False]
+        fetch_busy = [False]
+        search_btn: Optional[tk.Button] = None
+        fetch_btn: Optional[tk.Button] = None
+
+        def _set_lookup_buttons() -> None:
+            if search_btn is not None:
+                try:
+                    search_btn.configure(state="disabled" if search_busy[0] else "normal")
+                except tk.TclError:
+                    pass
+            if fetch_btn is not None:
+                try:
+                    fetch_btn.configure(state="disabled" if fetch_busy[0] else "normal")
+                except tk.TclError:
+                    pass
 
         def _entry(parent: Any, var: tk.StringVar, width: int = 40) -> tk.Entry:
             return tk.Entry(
@@ -1937,10 +2120,16 @@ def launch_gui(
             progress_label.configure(fg=colors.get(kind, FG_MUTED))
 
         def _do_search() -> None:
+            if search_busy[0]:
+                return
             query = query_var.get().strip()
             if not query:
                 _set_progress("Type a search query first.", "warn")
                 return
+            repos_gen[0] += 1
+            request_gen = repos_gen[0]
+            search_busy[0] = True
+            _set_lookup_buttons()
             _set_progress("Searching Hugging Face...", "info")
             repos_list.delete(0, "end")
             repos_holder.clear()
@@ -1953,9 +2142,14 @@ def launch_gui(
                     err = str(exc)
                 else:
                     err = ""
+
                 def _apply() -> None:
+                    if repos_gen[0] != request_gen:
+                        return
+                    search_busy[0] = False
                     if state.get("download_win") is not win:
                         return
+                    _set_lookup_buttons()
                     if err:
                         _set_progress(f"Search failed: {err}", "error")
                         return
@@ -1966,6 +2160,7 @@ def launch_gui(
                         f"{len(found)} repo(s) found. Click one, then Fetch Files." if found else "No GGUF repos found.",
                         "ok" if found else "warn",
                     )
+
                 _ui_call(_apply)
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -1976,6 +2171,8 @@ def launch_gui(
                 repo_var.set(repos_holder[sel[0]])
 
         def _refresh_files() -> None:
+            if fetch_busy[0]:
+                return
             raw_repo = repo_var.get().strip()
             if not raw_repo:
                 _set_progress("Enter a repo id first.", "warn")
@@ -1985,6 +2182,10 @@ def launch_gui(
             except ValueError as exc:
                 _set_progress(str(exc), "error")
                 return
+            files_gen[0] += 1
+            request_gen = files_gen[0]
+            fetch_busy[0] = True
+            _set_lookup_buttons()
             _set_progress(f"Fetching file list for {repo}...", "info")
             files_list.delete(0, "end")
             files_holder.clear()
@@ -1998,9 +2199,14 @@ def launch_gui(
                     err = str(exc)
                 else:
                     err = ""
+
                 def _apply() -> None:
+                    if files_gen[0] != request_gen:
+                        return
+                    fetch_busy[0] = False
                     if state.get("download_win") is not win:
                         return
+                    _set_lookup_buttons()
                     if err:
                         _set_progress(f"Could not list files: {err}", "error")
                         return
@@ -2013,6 +2219,7 @@ def launch_gui(
                         _set_progress(f"{len(found)} GGUF file(s). Select one or more, then Download.", "ok")
                     else:
                         _set_progress("No .gguf files found in that repo.", "warn")
+
                 _ui_call(_apply)
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -2043,17 +2250,27 @@ def launch_gui(
                 _set_progress("Select at least one file.", "warn")
                 return
             state["download_running"] = True
+            state["cancel_download"] = False
             _sync_action_states()
             _set_progress(f"Downloading {len(chosen)} file(s) to {dest_dir}...", "info")
 
+            class _DownloadCancelled(Exception):
+                pass
+
             def _worker() -> None:
                 saved: list[Path] = []
+                err_text = ""
+                cancelled = False
                 try:
                     for idx, f in enumerate(chosen, start=1):
+                        if state.get("cancel_download"):
+                            raise _DownloadCancelled()
                         last_pct = -1
 
                         def _progress(dl: int, total: Optional[int]) -> None:
                             nonlocal last_pct
+                            if state.get("cancel_download"):
+                                raise _DownloadCancelled()
                             if total and total > 0:
                                 pct = int(dl * 100 / total)
                                 if pct >= last_pct + 2 or dl == total:
@@ -2066,13 +2283,26 @@ def launch_gui(
                                     _ui_call(_upd)
 
                         saved.append(download_hf_gguf_file(repo, f.name, dest_dir, progress=_progress))
-                    err_text = ""
+                except _DownloadCancelled:
+                    cancelled = True
                 except Exception as exc:
                     err_text = str(exc)
+                state["download_running"] = False
 
                 def _done() -> None:
                     state["download_running"] = False
+                    state["cancel_download"] = False
                     _sync_action_states()
+                    if cancelled:
+                        _set_progress(f"Download cancelled ({len(saved)} file(s) completed).", "warn")
+                        _set_status("Download cancelled; partial files kept for resume.", "warn")
+                        if _widget_alive(win):
+                            messagebox.showinfo(
+                                "Download Cancelled",
+                                "Download cancelled. Partial files are kept so the next download resumes.",
+                                parent=win,
+                            )
+                        return
                     if err_text:
                         _set_progress(f"Download failed: {err_text}", "error")
                         messagebox.showerror("Download Failed", err_text, parent=win if _widget_alive(win) else root)
@@ -2083,7 +2313,7 @@ def launch_gui(
                     if resolved_dest not in current_cfg.models_dirs:
                         new_cfg = replace(
                             current_cfg,
-                            models_dirs=tuple(dict.fromkeys([*current_cfg.models_dirs, resolved_dest])),
+                            models_dirs=merge_models_dirs(current_cfg.models_dirs, resolved_dest),
                             setup_complete=True,
                         )
                         try:
@@ -2102,8 +2332,10 @@ def launch_gui(
 
         actions = tk.Frame(frame, bg=BG_CARD)
         actions.pack(fill="x", pady=(4, 0))
-        _btn(actions, "Search", _do_search, kind="secondary").pack(side="left")
-        _btn(actions, "Fetch Files", _refresh_files, kind="secondary").pack(side="left", padx=(6, 0))
+        search_btn = _btn(actions, "Search", _do_search, kind="secondary")
+        search_btn.pack(side="left")
+        fetch_btn = _btn(actions, "Fetch Files", _refresh_files, kind="secondary")
+        fetch_btn.pack(side="left", padx=(6, 0))
         _btn(actions, "Download Selected", lambda: _download_selected(False), kind="primary").pack(side="left", padx=(12, 0))
         _btn(actions, "Download All", lambda: _download_selected(True), kind="secondary").pack(side="left", padx=(6, 0))
         _btn(actions, "Close", _close_download, kind="quiet").pack(side="right")
@@ -2138,7 +2370,30 @@ def launch_gui(
         win.transient(root)
         state["settings_win"] = win
 
-        def _close_settings() -> None:
+        initial_values: list[tuple[Any, ...]] = []
+
+        def _settings_snapshot() -> tuple[Any, ...]:
+            return (
+                dirs_var.get(),
+                exe_var.get(),
+                dctx_var.get(),
+                host_var.get(),
+                port_var.get(),
+                alias_var.get(),
+                extra_var.get(),
+                bool(oc_var.get()),
+                bool(hf_var.get()),
+            )
+
+        def _close_settings(*, force: bool = False) -> None:
+            if not force and initial_values and _settings_snapshot() != initial_values[0]:
+                if not messagebox.askyesno(
+                    "Discard Changes",
+                    "Discard unsaved settings changes?",
+                    parent=win,
+                ):
+                    return
+            _prune_button_colors()
             state["settings_win"] = None
             try:
                 win.destroy()
@@ -2174,6 +2429,7 @@ def launch_gui(
         )
         oc_var = tk.BooleanVar(value=c.sync_opencode)
         hf_var = tk.BooleanVar(value=c.hf_lookup)
+        initial_values.append(_settings_snapshot())
 
         def _row(label: str, var: tk.StringVar, browse_cmd: Any = None) -> None:
             row = tk.Frame(fields_frame, bg=BG_CARD)
@@ -2246,16 +2502,28 @@ def launch_gui(
         def _link_from_settings() -> None:
             parsed = parse_ctx_text(dctx_var.get())
             if parsed is None:
-                messagebox.showerror("Invalid Context", "Context must be >= 512 (e.g. 16384 or 32k).", parent=win)
+                messagebox.showerror(
+                    "Invalid Context",
+                    "Context must be 512-4194304 (e.g. 16384 or 32k).",
+                    parent=win,
+                )
                 return
             port_text = port_var.get().strip()
             if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
                 messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
                 return
+            host_value = normalize_bind_host(host_var.get())
+            if host_value is None:
+                messagebox.showerror(
+                    "Invalid Host",
+                    "Host must be a hostname/IPv4 or IPv6 such as ::1 (brackets are accepted).",
+                    parent=win,
+                )
+                return
             _link_opencode(
                 parsed,
                 parent=win,
-                host_override=host_var.get().strip() or "127.0.0.1",
+                host_override=host_value,
                 port_override=int(port_text),
                 alias_override=alias_var.get().strip() or "local-model",
             )
@@ -2263,11 +2531,23 @@ def launch_gui(
         def _save_and_close() -> None:
             parsed_ctx = parse_ctx_text(dctx_var.get())
             if parsed_ctx is None:
-                messagebox.showerror("Invalid Context", "Context must be >= 512 (e.g. 16384 or 32k).", parent=win)
+                messagebox.showerror(
+                    "Invalid Context",
+                    "Context must be 512-4194304 (e.g. 16384 or 32k).",
+                    parent=win,
+                )
                 return
             port_text = port_var.get().strip()
             if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
                 messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
+                return
+            host_value = normalize_bind_host(host_var.get())
+            if host_value is None:
+                messagebox.showerror(
+                    "Invalid Host",
+                    "Host must be a hostname/IPv4 or IPv6 such as ::1 (brackets are accepted).",
+                    parent=win,
+                )
                 return
             dirs_list: list[str] = []
             for raw_dir in dirs_var.get().split(";"):
@@ -2287,12 +2567,21 @@ def launch_gui(
             if extra_parts is None:
                 messagebox.showerror("Invalid Extra Args", extra_err or "Check quoting in extra server args.", parent=win)
                 return
+            reserved_flag = find_reserved_extra_arg(extra_parts)
+            if reserved_flag is not None:
+                messagebox.showerror(
+                    "Invalid Extra Args",
+                    f"'{reserved_flag}' is managed by GGUF-Run (model, ctx, gpu layers, alias, host, port, flash-attn)\n"
+                    "and cannot be passed in extra server args.",
+                    parent=win,
+                )
+                return
             new_cfg = replace(
                 state["cfg"],
                 models_dirs=tuple(dict.fromkeys(dirs_list)),
                 llama_server_path=str(Path(exe_text).expanduser().resolve()) if exe_text else None,
                 default_ctx=parsed_ctx,
-                default_host=host_var.get().strip() or "127.0.0.1",
+                default_host=host_value,
                 default_port=int(port_text),
                 alias=alias_var.get().strip() or "local-model",
                 sync_opencode=bool(oc_var.get()),
@@ -2308,7 +2597,7 @@ def launch_gui(
             state["cfg"] = new_cfg
             ctx_var.set(format_ctx_short(new_cfg.default_ctx))
             ctx_hint_label.configure(text="")
-            _close_settings()
+            _close_settings(force=True)
             _update_header_badges()
             _start_background_scan()
 
@@ -2374,16 +2663,58 @@ def launch_gui(
         search_var.set("")
         return "break"
 
+    def _launch_from_search(_event: Any = None) -> str:
+        aid = state.get("search_after_id")
+        if aid is not None:
+            try:
+                root.after_cancel(aid)
+            except tk.TclError:
+                pass
+            state["search_after_id"] = None
+        # Flush any pending text-filter refresh before launching, so Enter acts
+        # on the filtered list the user is looking at.
+        _refresh_table()
+        _launch_selected()
+        return "break"
+
+    def _on_tree_double_click(event: Any) -> None:
+        try:
+            row_id = tree.identify_row(event.y)
+        except Exception:
+            row_id = ""
+        if row_id:
+            _launch_selected()
+
+    def _prune_button_colors() -> None:
+        for widget in [w for w in list(button_colors) if not _widget_alive(w)]:
+            button_colors.pop(widget, None)
+
     def _on_close() -> None:
         if state["closing"]:
             return
+        warnings: list[str] = []
         if state["busy"]:
-            if not messagebox.askyesno(
-                "Quit GGUF-Run",
-                "A server operation is in progress. Quit anyway?",
-                parent=root,
-            ):
-                return
+            if state.get("busy_kind") == "launch":
+                warnings.append(
+                    "A model launch is in progress; the llama-server it starts is detached "
+                    "and may keep running after GGUF-Run quits."
+                )
+            else:
+                warnings.append("A server operation is in progress.")
+        if state.get("link_running"):
+            warnings.append("An OpenCode / T3 link is in progress.")
+        if state.get("download_running"):
+            warnings.append("A download is in progress; partial files are kept for resume.")
+        if warnings and not messagebox.askyesno(
+            "Quit GGUF-Run",
+            "\n".join(warnings) + "\n\nQuit anyway?",
+            parent=root,
+        ):
+            return
+        if state["busy"] and state.get("busy_kind") == "launch":
+            state["cancel_launch"] = True
+        if state.get("download_running"):
+            state["cancel_download"] = True
         state["closing"] = True
         try:
             geom = root.winfo_geometry()
@@ -2425,6 +2756,7 @@ def launch_gui(
                 download_win.destroy()
             except tk.TclError:
                 pass
+        _prune_button_colors()
         try:
             root.destroy()
         except tk.TclError:
@@ -2432,12 +2764,14 @@ def launch_gui(
 
     search_var.trace_add("write", lambda *_a: _debounce_search())
     ctx_entry.bind("<Return>", lambda _e: _commit_ctx())
+    ctx_entry.bind("<FocusOut>", lambda _e: _commit_ctx())
     gpu_entry.bind("<Return>", lambda _e: _commit_gpu_layers())
     gpu_entry.bind("<FocusOut>", lambda _e: _commit_gpu_layers())
     tree.bind("<<TreeviewSelect>>", _on_select)
-    tree.bind("<Double-1>", lambda _e: _launch_selected())
+    tree.bind("<Double-1>", _on_tree_double_click)
     tree.bind("<Return>", lambda _e: _launch_selected())
     search_entry.bind("<Escape>", _clear_search)
+    search_entry.bind("<Return>", _launch_from_search)
     root.bind("<Control-f>", _focus_search)
     root.bind("<F5>", lambda _e: _start_background_scan() if not state["busy"] else None)
     root.bind("<Control-r>", lambda _e: _start_background_scan() if not state["busy"] else None)
@@ -2446,10 +2780,8 @@ def launch_gui(
     def _post_init() -> None:
         if not _alive():
             return
-        _update_header_badges()
-        _sync_action_states()
-        _refresh_server_pill()
-        _start_background_scan()
+        # Schedule the polling loops first: even if a widget/status init step
+        # raises, the UI queue and status poll must keep draining.
         try:
             state["status_poll_id"] = root.after(2500, _poll_status_tick)
         except tk.TclError:
@@ -2459,9 +2791,13 @@ def launch_gui(
         except tk.TclError:
             pass
         try:
+            _update_header_badges()
+            _sync_action_states()
+            _refresh_server_pill()
+            _start_background_scan()
             search_entry.focus_set()
-        except tk.TclError:
-            pass
+        except Exception:
+            logging.getLogger(__name__).exception("GUI initialization step failed")
 
     root.after(10, _post_init)
     root.mainloop()

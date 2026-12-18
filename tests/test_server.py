@@ -13,6 +13,7 @@ from gguf_run.server import (
     _is_pid_running,
     _tail_log,
     check_health,
+    find_reserved_extra_arg,
     get_server_status,
     start_server,
     stop_server,
@@ -99,6 +100,28 @@ class TestServerLifecycle(unittest.TestCase):
             self.assertIn("--flash-attn", argv)
             self.assertIn("--parallel", argv)
             self.assertTrue(state_path.is_file())
+
+    def test_find_reserved_extra_arg_flags_managed_options(self) -> None:
+        self.assertIsNone(find_reserved_extra_arg([]))
+        self.assertIsNone(find_reserved_extra_arg(["--parallel", "2", "--chat-template", "x"]))
+        self.assertEqual(find_reserved_extra_arg(["--parallel", "2", "--port", "9000"]), "--port")
+        self.assertEqual(find_reserved_extra_arg(["--model=other.gguf"]), "--model")
+        self.assertEqual(find_reserved_extra_arg(["-fa", "on"]), "-fa")
+        self.assertEqual(find_reserved_extra_arg(["--ctx-size=4096"]), "--ctx-size")
+
+        exe = self.tmp_dir / "llama-server.exe"
+        model = self.tmp_dir / "model.gguf"
+        exe.write_bytes(b"exe")
+        model.write_bytes(b"GGUF")
+        with self.assertRaisesRegex(ValueError, "--port"):
+            start_server(
+                exe,
+                model,
+                "Demo",
+                extra_args=("--port", "9000"),
+                state_path=self.tmp_dir / "server.json",
+                log_path=self.tmp_dir / "server.log",
+            )
 
     def test_start_server_early_exit_cleans_state_and_raises_with_tail(self) -> None:
         exe = self.tmp_dir / "llama-server.exe"

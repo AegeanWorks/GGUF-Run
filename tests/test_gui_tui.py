@@ -78,12 +78,67 @@ class TestGuiPureLogic(unittest.TestCase):
             self.assertEqual(gui.parse_ctx_text(raw), parse_context_value(raw))
         self.assertEqual(gui.parse_ctx_text("512"), 512)
         self.assertIsNone(gui.parse_ctx_text("511"))
+        self.assertEqual(gui.parse_ctx_text("4096k"), 4 * 1024 * 1024)
+        self.assertIsNone(gui.parse_ctx_text("4097k"))
+        self.assertIsNone(gui.parse_ctx_text("999999999999999999k"))
         self.assertEqual(gui.resolve_ctx_text("", 16384), 16384)
         self.assertEqual(gui.resolve_ctx_text("bad", 16384), 16384)
         self.assertEqual(gui.resolve_ctx_text("64k", 16384), 65536)
         self.assertEqual(gui.format_ctx_short(None), "-")
         self.assertEqual(gui.format_ctx_short(1024), "1k")
         self.assertEqual(gui.format_ctx_short(8193), "8193")
+
+    def test_ui_queue_respects_max_callbacks_per_tick(self) -> None:
+        q = gui.UiQueue()
+        seen: list[int] = []
+        for index in range(5):
+            q.post(lambda i=index: seen.append(i))
+        self.assertEqual(q.drain(lambda fn: fn(), max_callbacks=2), 2)
+        self.assertEqual(seen, [0, 1])
+        self.assertEqual(q.drain(lambda fn: fn(), max_callbacks=2), 2)
+        self.assertEqual(seen, [0, 1, 2, 3])
+        self.assertEqual(q.drain(lambda fn: fn(), max_callbacks=2), 1)
+        self.assertEqual(seen, [0, 1, 2, 3, 4])
+        self.assertEqual(q.drain(lambda fn: fn(), max_callbacks=2), 0)
+
+    def test_merge_models_dirs_preserves_order_and_dedupes(self) -> None:
+        self.assertEqual(gui.merge_models_dirs((), "/a"), ("/a",))
+        self.assertEqual(gui.merge_models_dirs(("/a",), "/a"), ("/a",))
+        self.assertEqual(gui.merge_models_dirs(("/a", "/b"), "/b"), ("/a", "/b"))
+        self.assertEqual(gui.merge_models_dirs(("/a", "/b"), "/c"), ("/a", "/b", "/c"))
+        self.assertEqual(gui.merge_models_dirs(("/a", "  ", "/a"), " /c "), ("/a", "/c"))
+
+    def test_resolve_download_dirs_adds_resolved_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            resolved = str(dest.resolve())
+            self.assertEqual(gui.resolve_download_dirs((), dest), (resolved,))
+            self.assertEqual(gui.resolve_download_dirs((resolved,), dest), (resolved,))
+            self.assertEqual(gui.resolve_download_dirs(("/other",), dest), ("/other", resolved))
+
+    def test_normalize_bind_host_accepts_hostnames_and_ipv6(self) -> None:
+        self.assertEqual(gui.normalize_bind_host(""), "127.0.0.1")
+        self.assertEqual(gui.normalize_bind_host("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(gui.normalize_bind_host("localhost"), "localhost")
+        self.assertEqual(gui.normalize_bind_host("0.0.0.0"), "0.0.0.0")
+        self.assertEqual(gui.normalize_bind_host("my-host.local"), "my-host.local")
+        self.assertEqual(gui.normalize_bind_host("::1"), "::1")
+        self.assertEqual(gui.normalize_bind_host("[::1]"), "::1")
+        self.assertEqual(gui.normalize_bind_host(" [fe80::1] "), "fe80::1")
+        self.assertIsNone(gui.normalize_bind_host("bad host"))
+        self.assertIsNone(gui.normalize_bind_host("host;rm -rf /"))
+        self.assertIsNone(gui.normalize_bind_host("::zz"))
+        self.assertIsNone(gui.normalize_bind_host("[::1"))
+
+    def test_clamp_geometry_keeps_saved_window_on_screen(self) -> None:
+        self.assertEqual(gui.clamp_geometry("not-a-geom", 1920, 1080), "not-a-geom")
+        self.assertEqual(gui.clamp_geometry("1180x760", 1920, 1080), "1180x760")
+        self.assertEqual(gui.clamp_geometry("1180x760+100+80", 1920, 1080), "1180x760+100+80")
+        self.assertEqual(gui.clamp_geometry("1180x760+1500+950", 1920, 1080), "1180x760+740+320")
+        self.assertEqual(gui.clamp_geometry("2500x1500+0+0", 1920, 1080), "1920x1080+0+0")
+        self.assertEqual(gui.clamp_geometry("1180x760-5000-5000", 1920, 1080), "1180x760+0+0")
+        self.assertEqual(gui.clamp_geometry("200x150", 1920, 1080), "320x240")
+        self.assertEqual(gui.clamp_geometry("800x600+10+10", 640, 480), "640x480+0+0")
 
     def test_build_model_rows_filter_sort_and_labels(self) -> None:
         base = Path(tempfile.gettempdir())
@@ -168,6 +223,9 @@ class TestTuiHelpers(unittest.TestCase):
             plain = tui._ANSI_RE.sub("", line)
             self.assertTrue(plain.startswith("| "))
             self.assertTrue(plain.endswith(" |"))
+        with patch("gguf_run.tui.colors_enabled", return_value=True):
+            colored_title_lines = tui.render_box(tui.bold("Hardware"), ["body"], min_width=20)
+        self.assertEqual(len({tui.visible_len(line) for line in colored_title_lines}), 1)
 
     def test_paint_fit_and_type_mapping(self) -> None:
         with patch("gguf_run.tui.colors_enabled", return_value=True):
@@ -208,6 +266,12 @@ class TestTuiHelpers(unittest.TestCase):
             patch("gguf_run.tui._enable_windows_vt", return_value=True),
         ):
             self.assertTrue(tui.colors_enabled())
+        with (
+            patch("gguf_run.tui.is_tty", return_value=True),
+            patch.dict(os.environ, {"TERM": "dumb"}, clear=True),
+            patch("gguf_run.tui.platform.system", return_value="Linux"),
+        ):
+            self.assertFalse(tui.colors_enabled())
 
     def test_enable_windows_vt_sets_flag_on_success_and_failure(self) -> None:
         with patch("gguf_run.tui.platform.system", return_value="Windows"):

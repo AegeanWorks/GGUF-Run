@@ -63,6 +63,8 @@ def is_tty() -> bool:
 def colors_enabled() -> bool:
     if os.environ.get("NO_COLOR") is not None:
         return False
+    if os.environ.get("TERM", "").strip().lower() in ("dumb", "unknown"):
+        return False
     if not is_tty():
         return False
     if platform.system().lower() == "windows":
@@ -155,7 +157,7 @@ def render_box(title: str, body_lines: list[str], *, min_width: int = 74) -> lis
     """Render a clean ASCII framed box that aligns even with ANSI color codes."""
     inner_w = max(min_width, visible_len(title) + 4, *(visible_len(line) + 2 for line in body_lines))
     top_label = f" {title} " if title else ""
-    dashes = max(0, inner_w - len(top_label) - 1)
+    dashes = max(0, inner_w - visible_len(top_label) - 1)
     top = "+" + "-" + top_label + ("-" * dashes) + "+"
     bottom = "+" + ("-" * inner_w) + "+"
     out = [dim(top)]

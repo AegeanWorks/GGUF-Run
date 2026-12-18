@@ -159,6 +159,84 @@ class TestSettingsMenu(unittest.TestCase):
                     expected,
                 )
 
+    def test_settings_menu_save_failure_keeps_previous_value(self) -> None:
+        cfg_path = self.tmp_dir / "readonly_config.json"
+        out = io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["5", "new-alias", "0"]),
+            patch("gguf_run.settings_menu.save_config", side_effect=OSError("disk full")),
+            contextlib.redirect_stdout(out),
+        ):
+            updated = run_settings_menu(AppConfig(), config_path=cfg_path)
+        self.assertEqual(updated.alias, "local-model")
+        self.assertIn("Could not save settings", out.getvalue())
+        self.assertFalse(cfg_path.exists())
+
+    def test_first_run_setup_save_failure_still_returns_in_memory_config(self) -> None:
+        cfg_path = self.tmp_dir / "wizard_readonly.json"
+        models_dir = self.tmp_dir / "ggufs"
+        models_dir.mkdir()
+        out = io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["b", "", "16k", "y"]),
+            patch("gguf_run.settings_menu.save_config", side_effect=OSError("disk full")),
+            contextlib.redirect_stdout(out),
+        ):
+            cfg = run_first_run_setup(
+                AppConfig(),
+                config_path=cfg_path,
+                browse_folder_fn=lambda: str(models_dir),
+                parse_ctx_fn=parse_context_value,
+                suggest_dirs_fn=lambda: [],
+                find_engine_fn=lambda _p: None,
+            )
+        self.assertTrue(cfg.setup_complete)
+        self.assertEqual(cfg.models_dirs, (str(models_dir.resolve()),))
+        self.assertEqual(cfg.default_ctx, 16384)
+        self.assertIn("could not save config", out.getvalue())
+        self.assertFalse(cfg_path.exists())
+
+    def test_first_run_setup_engine_prompt_matches_keep_current_behavior(self) -> None:
+        cfg_path = self.tmp_dir / "wizard_engine.json"
+        models_dir = self.tmp_dir / "existing_models"
+        models_dir.mkdir()
+        fake_exe = self.tmp_dir / "llama-server.exe"
+        fake_exe.write_bytes(b"exe")
+        prompts: list[str] = []
+        answers = iter(["", "", "16k", "y"])
+
+        def fake_input(prompt: str = "") -> str:
+            prompts.append(prompt)
+            return next(answers)
+
+        with (
+            patch("builtins.input", side_effect=fake_input),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            cfg = run_first_run_setup(
+                AppConfig(models_dirs=(str(models_dir),), llama_server_path=str(fake_exe)),
+                config_path=cfg_path,
+                parse_ctx_fn=parse_context_value,
+                suggest_dirs_fn=lambda: [],
+                find_engine_fn=lambda _p: fake_exe,
+            )
+        self.assertTrue(any("keep current" in prompt for prompt in prompts))
+        self.assertEqual(cfg.llama_server_path, str(fake_exe))
+
+    def test_settings_menu_link_exception_is_reported_as_notice(self) -> None:
+        cfg_path = self.tmp_dir / "link_error.json"
+        out = io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["9", "0"]),
+            patch(
+                "gguf_run.settings_menu.install_opencode_integration",
+                side_effect=RuntimeError("boom"),
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            run_settings_menu(AppConfig(), config_path=cfg_path)
+        self.assertIn("OpenCode / T3 link failed: boom", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

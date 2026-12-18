@@ -27,6 +27,20 @@ def _on_off(flag: bool) -> str:
     return green("ON") if flag else dim("OFF")
 
 
+def _save_with_notice(
+    candidate: AppConfig,
+    path: Path,
+    current: AppConfig,
+    ok_notice: str,
+) -> tuple[AppConfig, str]:
+    """Persist `candidate`; on OSError keep `current` and report the failure."""
+    try:
+        save_config(candidate, path=path)
+    except OSError as exc:
+        return current, f"Could not save settings: {exc}"
+    return candidate, ok_notice
+
+
 def run_first_run_setup(
     cfg: AppConfig,
     *,
@@ -111,8 +125,9 @@ def run_first_run_setup(
     for line in render_box("Step 2/4 -- llama-server Engine", step2_lines):
         print(line)
     chosen_engine = cfg.llama_server_path
+    engine_hint = "[Enter = keep current]" if cfg.llama_server_path else "[Enter = auto-detect]"
     try:
-        eng_ans = input("  Path to llama-server [Enter = auto-detect]: ").strip()
+        eng_ans = input(f"  Path to llama-server {engine_hint}: ").strip()
     except EOFError:
         return cfg
     if eng_ans and eng_ans.lower() != "auto":
@@ -178,7 +193,10 @@ def run_first_run_setup(
         hf_lookup=chosen_hf,
         setup_complete=True,
     )
-    save_config(updated, path=eff_config_path)
+    try:
+        save_config(updated, path=eff_config_path)
+    except OSError as exc:
+        print(f"  Warning: could not save config ({exc}); using these settings for this session only.")
     return updated
 
 
@@ -377,9 +395,10 @@ def run_settings_menu(
                 picked = browse_folder_fn()
                 if picked:
                     resolved = str(Path(picked).expanduser().resolve())
-                    current = replace(current, models_dirs=(resolved,))
-                    save_config(current, path=eff_config_path)
-                    notice = f"Saved models folder: {resolved}"
+                    candidate = replace(current, models_dirs=(resolved,))
+                    current, notice = _save_with_notice(
+                        candidate, eff_config_path, current, f"Saved models folder: {resolved}"
+                    )
                 else:
                     notice = "No folder selected."
                 continue
@@ -398,9 +417,13 @@ def run_settings_menu(
                 updated_dirs = tuple(dict.fromkeys([*current.models_dirs, resolved]))
             else:
                 updated_dirs = (resolved,)
-            current = replace(current, models_dirs=updated_dirs)
-            save_config(current, path=eff_config_path)
-            notice = f"Saved models folder(s): {', '.join(current.models_dirs)}"
+            candidate_cfg = replace(current, models_dirs=updated_dirs)
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Saved models folder(s): {', '.join(candidate_cfg.models_dirs)}",
+            )
 
         elif choice == "2":
             try:
@@ -410,17 +433,22 @@ def run_settings_menu(
             if not raw:
                 continue
             if raw.lower() == "auto":
-                current = replace(current, llama_server_path=None)
-                save_config(current, path=eff_config_path)
-                notice = "Reset llama-server to auto-detect."
+                candidate_cfg = replace(current, llama_server_path=None)
+                current, notice = _save_with_notice(
+                    candidate_cfg, eff_config_path, current, "Reset llama-server to auto-detect."
+                )
                 continue
             candidate = Path(raw.strip('"').strip("'")).expanduser()
             if not candidate.is_file():
                 notice = f"File not found: {candidate}"
                 continue
-            current = replace(current, llama_server_path=str(candidate.resolve()))
-            save_config(current, path=eff_config_path)
-            notice = f"Saved llama-server path: {current.llama_server_path}"
+            candidate_cfg = replace(current, llama_server_path=str(candidate.resolve()))
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Saved llama-server path: {candidate_cfg.llama_server_path}",
+            )
 
         elif choice == "3":
             try:
@@ -433,9 +461,13 @@ def run_settings_menu(
             if parsed is None or parsed < 512:
                 notice = f"Invalid context '{raw}' (must be >= 512)."
                 continue
-            current = replace(current, default_ctx=parsed)
-            save_config(current, path=eff_config_path)
-            notice = f"Saved default context: {current.default_ctx}"
+            candidate_cfg = replace(current, default_ctx=parsed)
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Saved default context: {candidate_cfg.default_ctx}",
+            )
 
         elif choice == "4":
             try:
@@ -465,9 +497,13 @@ def run_settings_menu(
             elif not _is_valid_hostname(new_host):
                 notice = f"Invalid host '{new_host}'."
                 continue
-            current = replace(current, default_host=new_host, default_port=int(port_part))
-            save_config(current, path=eff_config_path)
-            notice = f"Saved endpoint: {current.default_host}:{current.default_port}"
+            candidate_cfg = replace(current, default_host=new_host, default_port=int(port_part))
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Saved endpoint: {candidate_cfg.default_host}:{candidate_cfg.default_port}",
+            )
 
         elif choice == "5":
             try:
@@ -476,19 +512,28 @@ def run_settings_menu(
                 continue
             if not raw:
                 continue
-            current = replace(current, alias=raw)
-            save_config(current, path=eff_config_path)
-            notice = f"Saved model alias: {current.alias}"
+            candidate_cfg = replace(current, alias=raw)
+            current, notice = _save_with_notice(
+                candidate_cfg, eff_config_path, current, f"Saved model alias: {candidate_cfg.alias}"
+            )
 
         elif choice == "6":
-            current = replace(current, sync_opencode=not current.sync_opencode)
-            save_config(current, path=eff_config_path)
-            notice = f"OpenCode/T3 auto-sync is now {'ON' if current.sync_opencode else 'OFF'}."
+            candidate_cfg = replace(current, sync_opencode=not current.sync_opencode)
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"OpenCode/T3 auto-sync is now {'ON' if candidate_cfg.sync_opencode else 'OFF'}.",
+            )
 
         elif choice == "7":
-            current = replace(current, hf_lookup=not current.hf_lookup)
-            save_config(current, path=eff_config_path)
-            notice = f"Hugging Face metadata lookup is now {'ON' if current.hf_lookup else 'OFF'}."
+            candidate_cfg = replace(current, hf_lookup=not current.hf_lookup)
+            current, notice = _save_with_notice(
+                candidate_cfg,
+                eff_config_path,
+                current,
+                f"Hugging Face metadata lookup is now {'ON' if candidate_cfg.hf_lookup else 'OFF'}.",
+            )
 
         elif choice == "8":
             try:
@@ -501,12 +546,15 @@ def run_settings_menu(
                 notice = f"Could not clear cache: {exc}"
 
         elif choice == "9":
-            _ok, msg = install_opencode_integration(
-                host=current.default_host,
-                port=current.default_port,
-                ctx=current.default_ctx,
-                alias=current.alias,
-            )
+            try:
+                _ok, msg = install_opencode_integration(
+                    host=current.default_host,
+                    port=current.default_port,
+                    ctx=current.default_ctx,
+                    alias=current.alias,
+                )
+            except Exception as exc:
+                msg = f"OpenCode / T3 link failed: {exc}"
             notice = msg
 
         else:

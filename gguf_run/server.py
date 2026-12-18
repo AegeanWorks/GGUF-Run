@@ -13,11 +13,37 @@ import signal
 import socket
 import subprocess
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import urllib.error
 import urllib.request
 
 from gguf_run.config import default_config_dir, write_json_atomic
+
+RESERVED_SERVER_FLAGS = frozenset(
+    {
+        "-m",
+        "--model",
+        "-c",
+        "--ctx-size",
+        "-ngl",
+        "--n-gpu-layers",
+        "--alias",
+        "-a",
+        "--host",
+        "--port",
+        "--flash-attn",
+        "-fa",
+    }
+)
+
+
+def find_reserved_extra_arg(extra_args: Sequence[str]) -> Optional[str]:
+    """Return the first extra arg that collides with a managed launcher flag."""
+    for token in extra_args:
+        flag = token.split("=", 1)[0].strip()
+        if flag in RESERVED_SERVER_FLAGS:
+            return flag
+    return None
 
 
 @dataclass(frozen=True)
@@ -380,15 +406,13 @@ def start_server(
     if flash_attn:
         argv.extend(["--flash-attn", "on"])
     if extra_args:
-        reserved = {"-m", "--model", "-c", "--ctx-size", "-ngl", "--n-gpu-layers", "--alias", "-a", "--host", "--port", "--flash-attn", "-fa"}
-        for token in extra_args:
-            flag = token.split("=", 1)[0].strip()
-            if flag in reserved:
-                raise ValueError(
-                    f"Extra server arg '{flag}' conflicts with a managed option. "
-                    "Why: managed flags (model, ctx, gpu layers, alias, host, port) are set by GGUF-Run. "
-                    "Fix: remove the conflicting flag from Settings/--server-arg or change the corresponding GGUF-Run setting."
-                )
+        conflicting = find_reserved_extra_arg(extra_args)
+        if conflicting is not None:
+            raise ValueError(
+                f"Extra server arg '{conflicting}' conflicts with a managed option. "
+                "Why: managed flags (model, ctx, gpu layers, alias, host, port) are set by GGUF-Run. "
+                "Fix: remove the conflicting flag from Settings/--server-arg or change the corresponding GGUF-Run setting."
+            )
         argv.extend(extra_args)
 
     popen_kwargs: dict[str, Any] = {
