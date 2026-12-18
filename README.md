@@ -32,7 +32,7 @@ Run this from the `gguf-run` project root.
 
 ### OpenCode / T3 Bridge Details
 
-The bridge adds one reusable OpenAI-compatible provider (`gguf-run` -> `http://127.0.0.1:8080/v1`, model alias `local-model`) to `~/.config/opencode/opencode.json`. Supported config shapes include both `providers` and `provider` objects as well as JSONC comments/trailing commas (a `.bak` backup is written before changes; unchanged configs are not rewritten). Duplicate alias entries are normalized together. `opencode reload` results (success, missing CLI, timeout, non-zero exit) are reported in the sync message, and status diagnostics distinguish `alias_not_found`, `invalid_json`, and `unsupported_schema`.
+The bridge adds one reusable OpenAI-compatible provider (`gguf-run` -> `http://127.0.0.1:8080/v1`, model alias `local-model`) to `~/.config/opencode/opencode.json`. Supported config shapes include both `providers` and `provider` objects as well as JSONC comments/trailing commas (a `.bak` backup is written before changes; unchanged configs are not rewritten, and a rewrite that drops JSONC comments/BOM says so in the message). IPv6 hosts are bracketed in `baseURL`, renaming the alias prunes the old entry, duplicate alias entries are normalized together, and status flags an endpoint mismatch against the configured host/port. `opencode reload` results (success, missing CLI, timeout, non-zero exit) are reported in the sync message, and status diagnostics distinguish `alias_not_found`, `invalid_json`, `invalid_config`, `read_error`, and `unsupported_schema`.
 
 ### Common CLI Commands
 
@@ -54,6 +54,8 @@ python -m gguf_run --download Qwen/Qwen2.5-7B-Instruct-GGUF --hf-file qwen2.5-7b
 ```
 
 Downloads resolve the repo's `.gguf` files via the Hugging Face API, accept a single file, a complete shard set, or explicit repeatable `--hf-file` names, stream to a `.part` file with an identity sidecar for safe resume and HTTPS-only Hugging Face/CDN redirects, verify the GGUF header (plus size and LFS SHA-256 when the API exposes them), and save into the destination models folder. `--dest` defaults to the first `--models-dir` or configured models folder; add `--save-dir` to persist downloaded folders. The desktop GUI exposes the same flow via the **Download HF** toolbar button (search, fetch files, select, download, then auto-rescan). Additional options: `--no-hf` (offline mode), `--no-sync` (skip OpenCode sync), `--no-wait` (return before `/health` is ready), `--open-ui` (open Web UI after launch), `--flash-attn`, `--gpu-layers`, `--host`, `--port`, `--alias`, `--config`, `--save-dir` (persist `--models-dir`), `--server-arg` (repeatable extra `llama-server` args), and `--version`.
+
+`config.json` carries a `format_version`; a corrupt or unreadable file is reported and copied to `config.json.corrupt` rather than silently replaced, each save keeps a `config.json.bak`, a newer/unrecognized `format_version` is refused without touching the file, unknown keys are preserved, and stored hosts, aliases and context sizes are validated on load. `--host` accepts hostnames/IPv4 and bare or bracketed IPv6, and CLI `--alias` allows letters, digits, `.`, `_` and `-`.
 
 `python demo.py --scripted [--seed N]` runs the scripted AI-compat drive and `python inventory.py` prints the AI-compat control list.
 

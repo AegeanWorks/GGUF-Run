@@ -115,10 +115,10 @@ class TestSettingsMenu(unittest.TestCase):
         self.assertFalse(cfg.setup_complete)
         self.assertFalse(cfg_path.exists())
 
-    def test_settings_menu_rejects_bare_ipv6_and_empty_folder(self) -> None:
+    def test_settings_menu_accepts_bare_ipv6_and_ignores_empty_folder(self) -> None:
         cfg_path = self.tmp_dir / "v6_config.json"
         inputs = [
-            "1", "+", "1", "", "4", "::1", "0",
+            "1", "+", "1", "", "4", "::1", "4", "[::1]:7001", "4", "myhost", "4", "myhost:9090", "0",
         ]
         with (
             patch("builtins.input", side_effect=inputs),
@@ -129,9 +129,116 @@ class TestSettingsMenu(unittest.TestCase):
                 config_path=cfg_path,
                 parse_ctx_fn=parse_context_value,
             )
+        self.assertEqual(updated.default_host, "myhost")
+        self.assertEqual(updated.default_port, 9090)
+        self.assertEqual(updated.models_dirs, ())
+
+        cfg_path2 = self.tmp_dir / "v6_only.json"
+        with (
+            patch("builtins.input", side_effect=["4", "::1", "0"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            only_v6 = run_settings_menu(AppConfig(), config_path=cfg_path2, parse_ctx_fn=parse_context_value)
+        self.assertEqual(only_v6.default_host, "::1")
+        self.assertEqual(only_v6.default_port, 8080)
+
+    def test_settings_menu_rejects_invalid_alias_host_port_and_empty_notice(self) -> None:
+        cfg_path = self.tmp_dir / "invalid_config.json"
+        out = io.StringIO()
+        inputs = [
+            "5", "bad alias",
+            "5", "",
+            "4", "bad host",
+            "4", "host:notaport",
+            "4", "host:70000",
+            "3", "\u00b2",
+            "99",
+            "0",
+        ]
+        with (
+            patch("builtins.input", side_effect=inputs),
+            contextlib.redirect_stdout(out),
+        ):
+            updated = run_settings_menu(AppConfig(), config_path=cfg_path, parse_ctx_fn=parse_context_value)
+        self.assertEqual(updated.alias, "local-model")
         self.assertEqual(updated.default_host, "127.0.0.1")
         self.assertEqual(updated.default_port, 8080)
-        self.assertEqual(updated.models_dirs, ())
+        self.assertEqual(updated.default_ctx, 16384)
+        text = out.getvalue()
+        self.assertIn("Invalid model alias", text)
+        self.assertIn("Unchanged.", text)
+        self.assertIn("Invalid host", text)
+        self.assertIn("Invalid port", text)
+        self.assertIn("Invalid context", text)
+        self.assertIn("Unknown option", text)
+
+    def test_settings_menu_eof_at_subprompt_keeps_running(self) -> None:
+        cfg_path = self.tmp_dir / "eof_sub.json"
+        with (
+            patch("builtins.input", side_effect=["5", EOFError, "0"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            updated = run_settings_menu(AppConfig(), config_path=cfg_path, parse_ctx_fn=parse_context_value)
+        self.assertEqual(updated.alias, "local-model")
+
+    def test_settings_menu_alias_change_syncs_opencode_and_prunes_old(self) -> None:
+        cfg_path = self.tmp_dir / "alias_sync.json"
+        out = io.StringIO()
+        with (
+            patch("builtins.input", side_effect=["5", "new-alias", "0"]),
+            patch(
+                "gguf_run.settings_menu.get_opencode_integration_status",
+                return_value={"installed": True, "provider_key": "gguf-run", "status": "ok"},
+            ),
+            patch(
+                "gguf_run.settings_menu.install_opencode_integration",
+                return_value=(True, "updated OpenCode provider"),
+            ) as mock_install,
+            contextlib.redirect_stdout(out),
+        ):
+            updated = run_settings_menu(AppConfig(), config_path=cfg_path, parse_ctx_fn=parse_context_value)
+        self.assertEqual(updated.alias, "new-alias")
+        mock_install.assert_called_once_with(
+            host="127.0.0.1",
+            port=8080,
+            ctx=16384,
+            alias="new-alias",
+            previous_alias="local-model",
+        )
+        self.assertIn("updated OpenCode provider", out.getvalue())
+
+    def test_settings_display_surfaces_endpoint_mismatch_and_duplicates(self) -> None:
+        from gguf_run.settings_menu import _print_settings
+
+        out = io.StringIO()
+        status = {
+            "installed": True,
+            "provider_key": "gguf-run",
+            "status": "ok",
+            "base_url": "http://127.0.0.1:8080/v1",
+            "expected_base_url": "http://127.0.0.1:9090/v1",
+            "endpoint_mismatch": True,
+            "duplicate_matches": True,
+        }
+        with (
+            patch("gguf_run.settings_menu.get_opencode_integration_status", return_value=status),
+            contextlib.redirect_stdout(out),
+        ):
+            _print_settings(AppConfig(), self.tmp_dir / "cfg.json")
+        self.assertIn("endpoint mismatch", out.getvalue())
+        self.assertIn("duplicate alias entries", out.getvalue())
+
+    def test_main_menu_surfaces_read_error_status(self) -> None:
+        out = io.StringIO()
+        status = {"running": False}
+        oc = {"installed": False, "status": "read_error", "error": "bad bytes"}
+        with (
+            patch("builtins.input", side_effect=["0"]),
+            contextlib.redirect_stdout(out),
+        ):
+            action = prompt_main_menu_action(AppConfig(), status, opencode_status=oc)
+        self.assertEqual(action, "quit")
+        self.assertIn("CONFIG ERROR", out.getvalue())
 
     def test_parse_context_upper_bound(self) -> None:
         self.assertIsNotNone(parse_context_value("64k"))

@@ -36,6 +36,16 @@ from gguf_run.settings_menu import (
     run_first_run_setup,
     run_settings_menu,
 )
+from gguf_run.validation import (
+    MIN_CONTEXT_TOKENS,
+    format_url_host,
+    is_loopback_host,
+    parse_context_value,
+    parse_port_value,
+    to_int_strict,
+    validate_alias,
+    validate_host,
+)
 from gguf_run.tui import (
     bold,
     clear_screen,
@@ -50,21 +60,6 @@ from gguf_run.tui import (
 
 
 MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
-
-
-def parse_context_value(raw: str) -> Optional[int]:
-    """Parse context token counts such as '16384', '16k', or '32K'."""
-    text = raw.strip().lower()
-    if not text:
-        return None
-    multiplier = 1
-    if text.endswith("k"):
-        multiplier = 1024
-        text = text[:-1].strip()
-    if not text.isdigit():
-        return None
-    value = int(text) * multiplier
-    return value if 512 <= value <= MAX_CONTEXT_TOKENS else None
 
 
 def format_ctx(tokens: Optional[int]) -> str:
@@ -141,8 +136,8 @@ def _prompt_models_dirs(cfg: AppConfig, config_path: Optional[Path]) -> AppConfi
                 return _save_selected_models_dir(cfg, Path(picked), config_path)
             print("  No folder selected (or GUI dialog unavailable). Paste a path instead.")
             continue
-        elif answer.isdigit() and 1 <= int(answer) <= len(suggestions):
-            chosen = suggestions[int(answer) - 1]
+        elif (selected_idx := to_int_strict(answer)) is not None and 1 <= selected_idx <= len(suggestions):
+            chosen = suggestions[selected_idx - 1]
         else:
             cleaned = answer.strip('"').strip("'")
             if not cleaned:
@@ -249,10 +244,9 @@ def resolve_model_choice(
     cleaned = query.strip().strip('"').strip("'")
     if not cleaned:
         return None
-    if cleaned.isdigit():
-        idx = int(cleaned)
-        if 1 <= idx <= len(models):
-            return models[idx - 1]
+    numeric = to_int_strict(cleaned)
+    if numeric is not None and 1 <= numeric <= len(models):
+        return models[numeric - 1]
     as_path = Path(cleaned).expanduser()
     if as_path.is_file():
         for meta in models:
@@ -499,8 +493,9 @@ def _choose_hf_files(files: list[HfFile], requested: list[str], *, interactive: 
         return [files[0]]
     if answer == "a":
         return list(files)
-    if answer.isdigit() and 1 <= int(answer) <= len(files):
-        return [files[int(answer) - 1]]
+    selected = to_int_strict(answer)
+    if selected is not None and 1 <= selected <= len(files):
+        return [files[selected - 1]]
     print(f"Error: Invalid selection '{answer}'.", file=sys.stderr)
     return None
 
@@ -608,7 +603,11 @@ def _run_hf_download(args: argparse.Namespace, cfg: AppConfig) -> int:
         print(f"Saved: {path}", flush=True)
     print(f"Downloaded {len(saved_paths)} file(s) to {dest_dir}. Run --list to inspect fit.")
     if args.save_dir and (args.models_dirs or args.dest is not None):
-        saved_dirs = [str(Path(d).expanduser().resolve()) for d in (args.models_dirs or [])]
+        saved_dirs = [
+            str(Path(d).expanduser().resolve())
+            for d in (args.models_dirs or [])
+            if Path(d).expanduser().is_dir()
+        ]
         if args.dest is not None:
             saved_dirs.append(str(dest_dir.resolve()))
         merged = tuple(dict.fromkeys([*cfg.models_dirs, *saved_dirs]))
@@ -636,21 +635,27 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.alias is not None:
-        args.alias = args.alias.strip()
-        if not args.alias:
+        validated_alias = validate_alias(args.alias)
+        if validated_alias is None:
             print(
-                "Error: Invalid --alias ''. Why: model alias must not be empty. Fix: pass a non-empty alias, e.g. --alias local-model.",
+                f"Error: Invalid --alias '{args.alias}'. "
+                "Why: model aliases may only contain letters, digits, '.', '_' and '-'. "
+                "Fix: pass e.g. --alias local-model.",
                 file=sys.stderr,
             )
             return 2
+        args.alias = validated_alias
     if args.host is not None:
-        args.host = args.host.strip()
-        if not args.host:
+        validated_host = validate_host(args.host)
+        if validated_host is None:
             print(
-                "Error: Invalid --host ''. Why: bind host must not be empty. Fix: pass a host such as 127.0.0.1.",
+                f"Error: Invalid --host '{args.host}'. "
+                "Why: bind host must be a hostname/IPv4 or IPv6 such as 127.0.0.1, ::1 or [::1]. "
+                "Fix: pass a valid host without a scheme or port.",
                 file=sys.stderr,
             )
             return 2
+        args.host = validated_host
 
     cfg = load_config(path=args.config)
     host = args.host or cfg.default_host
@@ -669,7 +674,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         if parsed_ctx is None:
             print(
                 f"Error: Invalid --ctx '{args.ctx}'. "
-                "Why: context must be >= 512 tokens (e.g. 8192 or 16k). "
+                f"Why: context must be {MIN_CONTEXT_TOKENS}-{MAX_CONTEXT_TOKENS} tokens (e.g. 8192 or 16k). "
                 "Fix: pass a valid integer or '<N>k'.",
                 file=sys.stderr,
             )
@@ -750,7 +755,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 state_word = "ready" if status["ready"] else status["health"]
                 print(
                     f"Running ({state_word}): {status.get('model_name') or 'llama-server'} "
-                    f"on http://{status['host']}:{status['port']}/v1 (PID {status.get('pid')})"
+                    f"on http://{format_url_host(str(status['host']))}:{status['port']}/v1 (PID {status.get('pid')})"
                 )
                 if status.get("untracked"):
                     print(
@@ -758,7 +763,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                         file=sys.stderr,
                     )
             else:
-                print(f"Stopped: no llama-server responding on http://{host}:{port}")
+                print(f"Stopped: no llama-server responding on http://{format_url_host(host)}:{port}")
         return 0
 
     if args.stop:
@@ -878,9 +883,12 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                 file=sys.stderr,
             )
     if args.models_dirs and args.save_dir:
-        merged = tuple(dict.fromkeys([str(Path(d).expanduser().resolve()) for d in dirs]))
-        cfg = replace(cfg, models_dirs=merged)
-        save_config(cfg, path=args.config)
+        # Persist only folders that actually exist; missing ones were warned and skipped.
+        existing_dirs = [d for d in dirs if d.expanduser().is_dir()]
+        merged = tuple(dict.fromkeys([str(d.expanduser().resolve()) for d in existing_dirs]))
+        if merged and merged != cfg.models_dirs:
+            cfg = replace(cfg, models_dirs=merged)
+            save_config(cfg, path=args.config)
 
     interactive_mode = args.cli or args.interactive or (
         not args.list and args.model is None and sys.stdin.isatty()
@@ -984,7 +992,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
         menu_notice: Optional[str] = None
         while selected_meta is None:
             srv_status = get_server_status(host=host, port=port)
-            oc_status = get_opencode_integration_status(alias=alias)
+            oc_status = get_opencode_integration_status(alias=alias, host=host, port=port)
             action = prompt_main_menu_action(
                 cfg,
                 srv_status,
@@ -1000,11 +1008,11 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
                     state_word = "ready" if srv_status["ready"] else srv_status["health"]
                     menu_notice = (
                         f"Running ({state_word}): {srv_status.get('model_name') or 'llama-server'} "
-                        f"@ http://{srv_status['host']}:{srv_status['port']}/v1 "
+                        f"@ http://{format_url_host(str(srv_status['host']))}:{srv_status['port']}/v1 "
                         f"(PID {srv_status.get('pid')}, log: {srv_status.get('log_path')})"
                     )
                 else:
-                    menu_notice = f"Stopped: no llama-server responding on http://{host}:{port}"
+                    menu_notice = f"Stopped: no llama-server responding on http://{format_url_host(host)}:{port}"
                 continue
             if action == "stop":
                 stopped = stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
@@ -1234,7 +1242,7 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     # Only stop an existing tracked server AFTER the user has confirmed their new choice.
     stop_server(host=host, port=port, stop_all_llama_servers=args.stop_all)
 
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if not is_loopback_host(host):
         print(
             f"Warning: Binding llama-server to non-loopback host '{host}' without authentication.",
             file=sys.stderr,
@@ -1292,15 +1300,15 @@ def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
 
     status_tag = green("Ready!") if handle.ready else "Started (still loading model)!"
     print(f"\n{status_tag}")
-    print(f"  OpenAI API : http://{handle.host}:{handle.port}/v1  (model: {handle.alias})")
-    print(f"  Web UI     : http://{handle.host}:{handle.port}")
+    print(f"  OpenAI API : http://{format_url_host(handle.host)}:{handle.port}/v1  (model: {handle.alias})")
+    print(f"  Web UI     : http://{format_url_host(handle.host)}:{handle.port}")
     print(f"  PID / Log  : {handle.pid}  |  {handle.log_path}")
     if sync_note:
         print(sync_note)
 
     if args.open_ui:
         if handle.ready:
-            webbrowser.open_new_tab(f"http://{handle.host}:{handle.port}")
+            webbrowser.open_new_tab(f"http://{format_url_host(handle.host)}:{handle.port}")
         else:
             print("  Web UI not opened automatically because server is still loading (--no-wait).")
 

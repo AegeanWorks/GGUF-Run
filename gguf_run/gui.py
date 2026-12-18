@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import ipaddress
 import logging
 import os
 from pathlib import Path
@@ -43,6 +42,15 @@ from gguf_run.server import (
     start_server,
     stop_server,
 )
+from gguf_run.validation import (
+    MAX_CONTEXT_TOKENS,
+    format_url_host,
+    normalize_bind_host,
+    parse_context_value,
+    parse_port_value,
+    to_int_strict,
+    validate_alias,
+)
 
 BG_ROOT = "#0f111a"
 BG_CARD = "#171a26"
@@ -57,7 +65,6 @@ ACCENT_HOVER = "#8452e8"
 ACCENT_ACTIVE = "#6d28d9"
 ACCENT_SOFT = "#c4a0ff"
 ACCENT_BG = "#7c3aed"  # primary button / active pill background (white text >= 5.7:1)
-MAX_CONTEXT_TOKENS = 4 * 1024 * 1024
 _GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)(?:([+-]\d+)([+-]\d+))?$")
 GREEN = "#22c55e"
 GREEN_SOFT = "#86efac"
@@ -120,17 +127,7 @@ def format_ctx_short(tokens: Optional[int]) -> str:
 
 
 def parse_ctx_text(raw: str) -> Optional[int]:
-    text = raw.strip().lower()
-    if not text:
-        return None
-    mult = 1
-    if text.endswith("k"):
-        mult = 1024
-        text = text[:-1].strip()
-    if not text.isdigit():
-        return None
-    val = int(text) * mult
-    return val if 512 <= val <= MAX_CONTEXT_TOKENS else None
+    return parse_context_value(raw)
 
 
 def merge_models_dirs(existing: tuple[str, ...] | list[str], new_dir: str) -> tuple[str, ...]:
@@ -141,31 +138,6 @@ def merge_models_dirs(existing: tuple[str, ...] | list[str], new_dir: str) -> tu
         if cleaned and cleaned not in merged:
             merged.append(cleaned)
     return tuple(merged)
-
-
-def normalize_bind_host(raw: str) -> Optional[str]:
-    """Validate a bind host from a Settings entry; returns the stored value.
-
-    Empty input defaults to 127.0.0.1. Bracketed IPv6 like `[::1]` is accepted
-    and stored without brackets (llama-server receives the bare address). Returns
-    None for invalid input.
-    """
-    text = raw.strip()
-    if not text:
-        return "127.0.0.1"
-    if text.startswith("[") and text.endswith("]"):
-        text = text[1:-1].strip()
-    if not text or any(ch.isspace() for ch in text):
-        return None
-    if ":" in text:
-        try:
-            ipaddress.IPv6Address(text)
-        except ValueError:
-            return None
-        return text
-    if not all(ch.isalnum() or ch in ".-_" for ch in text):
-        return None
-    return text
 
 
 def clamp_geometry(geometry: str, screen_w: int, screen_h: int) -> str:
@@ -202,9 +174,10 @@ def parse_gpu_layers_text(raw: str) -> tuple[bool, Optional[int]]:
     text = raw.strip().lower()
     if not text or text == "auto":
         return True, None
-    if not text.isdigit():
+    value = to_int_strict(text)
+    if value is None:
         return False, None
-    return True, int(text)
+    return True, value
 
 
 def parse_extra_args_text(raw: str) -> tuple[Optional[list[str]], Optional[str]]:
@@ -1001,11 +974,17 @@ def launch_gui(
             engine_str = lp.name if lp else "detecting llama-server..."
         hw_var.set(f"{hw_text}  |  Engine: {engine_str}  |  Folder: {dirs_str}")
 
-        oc = get_opencode_integration_status(alias=c.alias)
-        if oc.get("installed"):
+        oc = get_opencode_integration_status(
+            alias=c.alias, host=c.default_host, port=c.default_port
+        )
+        if oc.get("installed") and oc.get("endpoint_mismatch"):
+            _style_button(oc_pill_btn, "#3b2f12", "#52401b", "#3b2f12", fg=YELLOW)
+            oc_pill_btn.configure(text="OpenCode: endpoint mismatch (click to re-link)")
+        elif oc.get("installed"):
             _style_button(oc_pill_btn, "#14532d", "#166534", "#14532d", fg=GREEN_SOFT)
-            oc_pill_btn.configure(text=f"OpenCode: {oc['provider_key']} (OK)")
-        elif oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema"):
+            suffix = " OK" if not oc.get("duplicate_matches") else " OK, duplicate alias"
+            oc_pill_btn.configure(text=f"OpenCode: {oc['provider_key']} ({suffix})")
+        elif oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema", "read_error"):
             _style_button(oc_pill_btn, "#3b2f12", "#52401b", "#3b2f12", fg=YELLOW)
             oc_pill_btn.configure(text="OpenCode: config error")
         else:
@@ -1315,7 +1294,7 @@ def launch_gui(
         else:
             host = state["cfg"].default_host
             port = state["cfg"].default_port
-        url = f"http://{host}:{port}/v1"
+        url = f"http://{format_url_host(host)}:{port}/v1"
         _copy_to_clipboard(url)
         _set_status(f"Copied API URL: {url}", "ok")
 
@@ -1326,7 +1305,7 @@ def launch_gui(
             return
         host = st.get("host", state["cfg"].default_host)
         port = st.get("port", state["cfg"].default_port)
-        url = f"http://{host}:{port}"
+        url = f"http://{format_url_host(host)}:{port}"
         try:
             webbrowser.open_new_tab(url)
             _set_status(f"Opening Web UI: {url}", "info")
@@ -1866,7 +1845,7 @@ def launch_gui(
                     tag = "Ready" if handle.ready else "Loading"
                     kind = "ok" if handle.ready else "info"
                     _set_status(
-                        f"{tag}: http://{handle.host}:{handle.port}/v1  (model '{handle.alias}', PID {handle.pid}){sync_msg}{save_warn}",
+                        f"{tag}: http://{format_url_host(handle.host)}:{handle.port}/v1  (model '{handle.alias}', PID {handle.pid}){sync_msg}{save_warn}",
                         kind,
                     )
 
@@ -2562,48 +2541,19 @@ def launch_gui(
             except OSError as exc:
                 messagebox.showerror("Error", str(exc), parent=win)
 
-        def _link_from_settings() -> None:
-            parsed = parse_ctx_text(dctx_var.get())
-            if parsed is None:
-                messagebox.showerror(
-                    "Invalid Context",
-                    "Context must be 512-4194304 (e.g. 16384 or 32k).",
-                    parent=win,
-                )
-                return
-            port_text = port_var.get().strip()
-            if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
-                messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
-                return
-            host_value = normalize_bind_host(host_var.get())
-            if host_value is None:
-                messagebox.showerror(
-                    "Invalid Host",
-                    "Host must be a hostname/IPv4 or IPv6 such as ::1 (brackets are accepted).",
-                    parent=win,
-                )
-                return
-            _link_opencode(
-                parsed,
-                parent=win,
-                host_override=host_value,
-                port_override=int(port_text),
-                alias_override=alias_var.get().strip() or "local-model",
-            )
-
-        def _save_and_close() -> None:
+        def _collect_settings() -> Optional[AppConfig]:
             parsed_ctx = parse_ctx_text(dctx_var.get())
             if parsed_ctx is None:
                 messagebox.showerror(
                     "Invalid Context",
-                    "Context must be 512-4194304 (e.g. 16384 or 32k).",
+                    f"Context must be 512-{MAX_CONTEXT_TOKENS} (e.g. 16384 or 32k).",
                     parent=win,
                 )
-                return
-            port_text = port_var.get().strip()
-            if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
+                return None
+            port_value = parse_port_value(port_var.get())
+            if port_value is None:
                 messagebox.showerror("Invalid Port", "Port must be 1-65535.", parent=win)
-                return
+                return None
             host_value = normalize_bind_host(host_var.get())
             if host_value is None:
                 messagebox.showerror(
@@ -2611,7 +2561,15 @@ def launch_gui(
                     "Host must be a hostname/IPv4 or IPv6 such as ::1 (brackets are accepted).",
                     parent=win,
                 )
-                return
+                return None
+            alias_value = validate_alias(alias_var.get())
+            if alias_value is None:
+                messagebox.showerror(
+                    "Invalid Alias",
+                    "Model alias may only contain letters, digits, '.', '_' and '-'.",
+                    parent=win,
+                )
+                return None
             dirs_list: list[str] = []
             for raw_dir in dirs_var.get().split(";"):
                 cleaned = raw_dir.strip().strip('"')
@@ -2620,16 +2578,16 @@ def launch_gui(
                 candidate = Path(cleaned).expanduser()
                 if not candidate.is_dir():
                     messagebox.showerror("Invalid Models Folder", f"Folder not found:\n{candidate}", parent=win)
-                    return
+                    return None
                 dirs_list.append(str(candidate.resolve()))
             exe_text = exe_var.get().strip().strip('"') or None
             if exe_text is not None and not Path(exe_text).expanduser().is_file():
                 messagebox.showerror("Invalid llama-server", f"File not found:\n{exe_text}", parent=win)
-                return
+                return None
             extra_parts, extra_err = parse_extra_args_text(extra_var.get())
             if extra_parts is None:
                 messagebox.showerror("Invalid Extra Args", extra_err or "Check quoting in extra server args.", parent=win)
-                return
+                return None
             reserved_flag = find_reserved_extra_arg(extra_parts)
             if reserved_flag is not None:
                 messagebox.showerror(
@@ -2638,28 +2596,55 @@ def launch_gui(
                     "and cannot be passed in extra server args.",
                     parent=win,
                 )
-                return
-            new_cfg = replace(
+                return None
+            return replace(
                 state["cfg"],
                 models_dirs=tuple(dict.fromkeys(dirs_list)),
                 llama_server_path=str(Path(exe_text).expanduser().resolve()) if exe_text else None,
                 default_ctx=parsed_ctx,
                 default_host=host_value,
-                default_port=int(port_text),
-                alias=alias_var.get().strip() or "local-model",
+                default_port=port_value,
+                alias=alias_value,
                 sync_opencode=bool(oc_var.get()),
                 hf_lookup=bool(hf_var.get()),
                 setup_complete=bool(dirs_list),
                 extra_server_args=tuple(extra_parts),
             )
+
+        def _persist_settings() -> Optional[AppConfig]:
+            new_cfg = _collect_settings()
+            if new_cfg is None:
+                return None
             try:
                 save_config(new_cfg, path=config_path)
             except OSError as exc:
                 messagebox.showerror("Save Failed", str(exc), parent=win)
-                return
+                return None
             state["cfg"] = new_cfg
             ctx_var.set(format_ctx_short(new_cfg.default_ctx))
             ctx_hint_label.configure(text="")
+            if initial_values:
+                initial_values[0] = _settings_snapshot()
+            return new_cfg
+
+        def _link_from_settings() -> None:
+            # Persist the dialog values first so config.json and opencode.json
+            # cannot disagree after a cancelled dialog.
+            new_cfg = _persist_settings()
+            if new_cfg is None:
+                return
+            _link_opencode(
+                new_cfg.default_ctx,
+                parent=win,
+                host_override=new_cfg.default_host,
+                port_override=new_cfg.default_port,
+                alias_override=new_cfg.alias,
+            )
+
+        def _save_and_close() -> None:
+            new_cfg = _persist_settings()
+            if new_cfg is None:
+                return
             _close_settings(force=True)
             _update_header_badges()
             _start_background_scan()

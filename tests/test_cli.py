@@ -270,6 +270,65 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("reserved flag", stderr.getvalue())
 
+    def test_cli_host_and_alias_validation_and_normalization(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        for argv, snippet in [
+            (["--list", "--host", "bad host"], "Invalid --host"),
+            (["--list", "--host", "http://127.0.0.1"], "Invalid --host"),
+            (["--list", "--host", "host:8080"], "Invalid --host"),
+            (["--list", "--host", ""], "Invalid --host"),
+            (["--list", "--host", "\u00b2"], "Invalid --host"),
+            (["--list", "--alias", "bad alias"], "Invalid --alias"),
+            (["--list", "--alias", ""], "Invalid --alias"),
+        ]:
+            stderr = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                code = main(["--config", str(cfg_path), *argv])
+            self.assertEqual(code, 2, argv)
+            self.assertIn(snippet, stderr.getvalue(), argv)
+
+        fake_status = {"running": False, "ready": False, "health": "unreachable", "host": "::1", "port": 8080}
+        with (
+            patch("gguf_run.cli.get_server_status", return_value=fake_status) as mock_status,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            code = main(["--config", str(cfg_path), "--status", "--host", "[::1]"])
+        self.assertEqual(code, 0)
+        self.assertEqual(mock_status.call_args.kwargs["host"], "::1")
+
+    def test_cli_save_dir_skips_missing_models_dirs(self) -> None:
+        cfg_path = self.tmp_dir / "config.json"
+        existing = self.tmp_dir / "existing"
+        existing.mkdir()
+        missing = self.tmp_dir / "missing"
+        fake_hw = HardwareInfo(32.0, 24.0, 12.0, 10.0)
+        with (
+            patch("gguf_run.cli.find_llama_server", return_value=None),
+            patch("gguf_run.cli.detect_hardware", return_value=fake_hw),
+            patch("gguf_run.cli.discover_gguf_models", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = main([
+                "--config", str(cfg_path),
+                "--models-dir", str(existing),
+                "--models-dir", str(missing),
+                "--save-dir",
+                "--no-hf",
+                "--list",
+            ])
+        self.assertEqual(code, 0)
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["models_dirs"], [str(existing.resolve())])
+
+    def test_cli_context_parse_rejects_unicode_digits(self) -> None:
+        self.assertIsNone(parse_context_value("\u00b2"))
+        self.assertIsNone(parse_context_value("\u0661\u0666k"))
+        self.assertEqual(parse_context_value("16k"), 16384)
+
 
 if __name__ == "__main__":
     unittest.main()

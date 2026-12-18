@@ -21,6 +21,16 @@ from gguf_run.tui import (
     render_box,
     yellow,
 )
+from gguf_run.validation import (
+    MAX_CONTEXT_TOKENS,
+    MIN_CONTEXT_TOKENS,
+    format_url_host,
+    parse_host_port_input,
+    to_int_strict,
+    validate_alias,
+)
+
+OC_CONFIG_ERROR_STATUSES = ("invalid_json", "invalid_config", "unsupported_schema", "read_error")
 
 
 def _on_off(flag: bool) -> str:
@@ -102,8 +112,9 @@ def run_first_run_setup(
                 break
             print("  No folder selected. Paste a path instead.")
             continue
-        if ans.isdigit() and 1 <= int(ans) <= len(suggestions):
-            chosen_dirs = (str(suggestions[int(ans) - 1].resolve()),)
+        selected_idx = to_int_strict(ans)
+        if selected_idx is not None and 1 <= selected_idx <= len(suggestions):
+            chosen_dirs = (str(suggestions[selected_idx - 1].resolve()),)
             break
         cleaned_path = ans.strip('"').strip("'")
         if not cleaned_path:
@@ -134,6 +145,8 @@ def run_first_run_setup(
         cand_exe = Path(eng_ans.strip('"').strip("'")).expanduser()
         if cand_exe.is_file():
             chosen_engine = str(cand_exe.resolve())
+        elif cfg.llama_server_path:
+            print(f"  File not found ({cand_exe}); keeping current path: {cfg.llama_server_path}.")
         else:
             print(f"  File not found ({cand_exe}); keeping auto-detect.")
             chosen_engine = None
@@ -156,9 +169,9 @@ def run_first_run_setup(
         parsed = (
             parse_ctx_fn(ctx_ans)
             if parse_ctx_fn is not None
-            else (int(ctx_ans) if ctx_ans.isdigit() else None)
+            else to_int_strict(ctx_ans)
         )
-        if parsed is not None and parsed >= 512:
+        if parsed is not None and MIN_CONTEXT_TOKENS <= parsed <= MAX_CONTEXT_TOKENS:
             chosen_ctx = parsed
         else:
             print(f"  Ignoring invalid context '{ctx_ans}'; keeping {chosen_ctx}.")
@@ -200,21 +213,6 @@ def run_first_run_setup(
     return updated
 
 
-def _is_valid_ipv6(host: str) -> bool:
-    import ipaddress
-
-    try:
-        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
-    except ValueError:
-        return False
-
-
-def _is_valid_hostname(host: str) -> bool:
-    if not host or any(ch.isspace() for ch in host):
-        return False
-    return all(ch.isalnum() or ch in ".-_" for ch in host)
-
-
 def prompt_main_menu_action(
     cfg: AppConfig,
     server_status: dict[str, Any],
@@ -238,17 +236,33 @@ def prompt_main_menu_action(
         model_label = server_status.get("model_name") or "llama-server"
         status_lines.append(
             f"Server  : {green('RUNNING')} ({state_word}) -- {bold(model_label)} "
-            f"@ http://{server_status['host']}:{server_status['port']}/v1"
+            f"@ http://{format_url_host(str(server_status['host']))}:{server_status['port']}/v1"
         )
     else:
         status_lines.append(f"Server  : {dim('STOPPED')} (port {cfg.default_port})")
 
-    oc = opencode_status if opencode_status is not None else get_opencode_integration_status(alias=cfg.alias)
-    oc_config_error = oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema")
-    if oc.get("installed"):
-        status_lines.append(
-            f"OpenCode: {green('CONNECTED')} (provider '{oc['provider_key']}' -> model '{cfg.alias}')"
+    oc = (
+        opencode_status
+        if opencode_status is not None
+        else get_opencode_integration_status(
+            alias=cfg.alias, host=cfg.default_host, port=cfg.default_port
         )
+    )
+    oc_config_error = oc.get("status") in OC_CONFIG_ERROR_STATUSES
+    if oc.get("installed"):
+        if oc.get("endpoint_mismatch"):
+            status_lines.append(
+                f"OpenCode: {yellow('ENDPOINT MISMATCH')} (provider '{oc['provider_key']}' has "
+                f"{oc.get('base_url') or 'no baseURL'}, expected {oc.get('expected_base_url')}; press [6] to re-link)"
+            )
+        else:
+            status_lines.append(
+                f"OpenCode: {green('CONNECTED')} (provider '{oc['provider_key']}' -> model '{cfg.alias}')"
+            )
+        if oc.get("duplicate_matches"):
+            status_lines.append(
+                f"OpenCode: {yellow('duplicate alias')} '{cfg.alias}' exists in multiple providers; sync updates all"
+            )
     elif oc_config_error:
         status_lines.append(
             f"OpenCode: {yellow('CONFIG ERROR')} ({oc.get('error') or oc.get('status')})"
@@ -277,7 +291,7 @@ def prompt_main_menu_action(
     has_last = bool(cfg.last_model and Path(cfg.last_model).is_file())
     last_label = Path(cfg.last_model).stem if has_last and cfg.last_model else "none yet"
     if oc.get("installed"):
-        oc_action_hint = "connected -- update/sync"
+        oc_action_hint = "endpoint mismatch -- re-link" if oc.get("endpoint_mismatch") else "connected -- update/sync"
     elif oc_config_error:
         oc_action_hint = "fix opencode.json schema/JSON"
     else:
@@ -329,10 +343,20 @@ def _print_settings(cfg: AppConfig, config_path: Path, notice: Optional[str] = N
 
     dirs_display = ", ".join(cfg.models_dirs) if cfg.models_dirs else "(not set)"
     engine_display = cfg.llama_server_path or "auto-detect"
-    oc = get_opencode_integration_status(alias=cfg.alias)
+    oc = get_opencode_integration_status(
+        alias=cfg.alias, host=cfg.default_host, port=cfg.default_port
+    )
     if oc.get("installed"):
-        oc_display = f"{green('CONNECTED')} ({oc['provider_key']})"
-    elif oc.get("status") in ("invalid_json", "invalid_config", "unsupported_schema"):
+        if oc.get("endpoint_mismatch"):
+            oc_display = (
+                f"{yellow('CONNECTED (endpoint mismatch)')} ({oc['provider_key']}; "
+                f"has {oc.get('base_url') or 'none'}, expected {oc.get('expected_base_url')})"
+            )
+        else:
+            oc_display = f"{green('CONNECTED')} ({oc['provider_key']})"
+        if oc.get("duplicate_matches"):
+            oc_display += f" {yellow('(duplicate alias entries)')}"
+    elif oc.get("status") in OC_CONFIG_ERROR_STATUSES:
         oc_display = yellow("config error")
     else:
         oc_display = yellow("not linked")
@@ -390,6 +414,7 @@ def run_settings_menu(
             except EOFError:
                 continue
             if not raw:
+                notice = "Unchanged."
                 continue
             if raw.lower() in ("b", "browse") and browse_folder_fn is not None:
                 picked = browse_folder_fn()
@@ -431,6 +456,7 @@ def run_settings_menu(
             except EOFError:
                 continue
             if not raw:
+                notice = "Unchanged."
                 continue
             if raw.lower() == "auto":
                 candidate_cfg = replace(current, llama_server_path=None)
@@ -456,10 +482,11 @@ def run_settings_menu(
             except EOFError:
                 continue
             if not raw:
+                notice = "Unchanged."
                 continue
-            parsed = parse_ctx_fn(raw) if parse_ctx_fn is not None else (int(raw) if raw.isdigit() else None)
-            if parsed is None or parsed < 512:
-                notice = f"Invalid context '{raw}' (must be >= 512)."
+            parsed = parse_ctx_fn(raw) if parse_ctx_fn is not None else to_int_strict(raw)
+            if parsed is None or not MIN_CONTEXT_TOKENS <= parsed <= MAX_CONTEXT_TOKENS:
+                notice = f"Invalid context '{raw}' (must be {MIN_CONTEXT_TOKENS}-{MAX_CONTEXT_TOKENS})."
                 continue
             candidate_cfg = replace(current, default_ctx=parsed)
             current, notice = _save_with_notice(
@@ -472,32 +499,20 @@ def run_settings_menu(
         elif choice == "4":
             try:
                 raw = input(
-                    f"  Host:Port or Port [current {current.default_host}:{current.default_port}]: "
+                    f"  Host[:port], Port, or bare IPv6 [current {current.default_host}:{current.default_port}]: "
                 ).strip()
             except EOFError:
                 continue
             if not raw:
+                notice = "Unchanged."
                 continue
-            new_host = current.default_host
-            port_part = raw
-            host_part_raw = ""
-            if raw.startswith("[") and "]:" in raw:
-                host_part_raw, port_part = raw[1:].split("]:", 1)
-            elif ":" in raw:
-                host_part_raw, port_part = raw.rsplit(":", 1)
-            if host_part_raw.strip():
-                new_host = host_part_raw.strip()
-            if not port_part.isdigit() or not (1 <= int(port_part) <= 65535):
-                notice = f"Invalid port '{port_part}' (expected 1-65535)."
+            new_host, new_port, err = parse_host_port_input(
+                raw, current_host=current.default_host, current_port=current.default_port
+            )
+            if err is not None or new_host is None or new_port is None:
+                notice = err or "Invalid endpoint."
                 continue
-            if ":" in new_host:
-                if not _is_valid_ipv6(new_host):
-                    notice = f"Invalid host '{new_host}'. Use bracketed IPv6 like [::1]:8080 or a hostname/IPv4."
-                    continue
-            elif not _is_valid_hostname(new_host):
-                notice = f"Invalid host '{new_host}'."
-                continue
-            candidate_cfg = replace(current, default_host=new_host, default_port=int(port_part))
+            candidate_cfg = replace(current, default_host=new_host, default_port=new_port)
             current, notice = _save_with_notice(
                 candidate_cfg,
                 eff_config_path,
@@ -507,15 +522,38 @@ def run_settings_menu(
 
         elif choice == "5":
             try:
-                raw = input(f"  Model alias [current {current.alias}]: ").strip()
+                raw = input(f"  Model alias (letters, digits, . _ -) [current {current.alias}]: ").strip()
             except EOFError:
                 continue
             if not raw:
+                notice = "Unchanged."
                 continue
-            candidate_cfg = replace(current, alias=raw)
+            validated_alias = validate_alias(raw)
+            if validated_alias is None:
+                notice = (
+                    f"Invalid model alias '{raw}' (use letters, digits, '.', '_' or '-')."
+                )
+                continue
+            old_alias = current.alias
+            candidate_cfg = replace(current, alias=validated_alias)
             current, notice = _save_with_notice(
                 candidate_cfg, eff_config_path, current, f"Saved model alias: {candidate_cfg.alias}"
             )
+            if current.alias == validated_alias and validated_alias != old_alias and current.sync_opencode:
+                status = get_opencode_integration_status(alias=old_alias)
+                if status.get("installed"):
+                    try:
+                        ok, msg = install_opencode_integration(
+                            host=current.default_host,
+                            port=current.default_port,
+                            ctx=current.default_ctx,
+                            alias=validated_alias,
+                            previous_alias=old_alias,
+                        )
+                    except Exception as exc:
+                        ok, msg = False, str(exc)
+                    sync_text = msg if ok else f"OpenCode sync failed: {msg}"
+                    notice = f"{notice}; {sync_text}"
 
         elif choice == "6":
             candidate_cfg = replace(current, sync_opencode=not current.sync_opencode)

@@ -1,17 +1,20 @@
 {
   "active_task": {
-    "active_phase": 5,
-    "completed_at": 1797578454.32499,
-    "completed_head": "f1dffd382c7c94a41964adb3b2d079e9f8a1a018",
-    "completed_tree": "72e1b1627194aac612994ea1209ba67d38be7b33",
+    "active_phase": 2,
     "continuations": [],
-    "last_phase": "phase 4",
-    "lease_until": 1797585652.40895,
+    "impact_assessment": {
+      "benefits": "Fresh/blank OpenCode configs install without crashing, corrupt or newer configs are never silently overwritten, IPv6 links produce valid URLs, status surfaces mismatch/duplicate/read errors, CLI/settings validation is consistent and Unicode digits no longer crash",
+      "mitigation": "all changes confined to gguf-run Python modules and tests; 112 unit tests pass; 6/6 AIKit gates pass before commit",
+      "risks": "contract: config.json gains format_version and .bak on save; invalid stored host/alias/ctx are normalized on load; --host/--alias/--gpu-layers validated; settings menu accepts bare IPv6/host-only/port-only endpoint input; opencode status uses mtime cache and endpoint_mismatch flag; dependency: none; concurrency: status cache guarded by a lock; state: config _extra preserves unknown keys, GUI initial_values reset after save",
+      "why": "Apply verified findings from the GGUF-Run client-sync, config and settings-menu review subagent"
+    },
+    "last_phase": "phase 2",
+    "lease_until": 1797587628.24012,
     "owner": "kilo:t3",
     "started_by": "kilo:t3",
-    "status": "completed",
-    "task_id": "T23",
-    "updated_at": 1797578452.40895,
+    "status": "in_progress",
+    "task_id": "T24",
+    "updated_at": 1797580428.24012,
     "workspaces": [
       {
         "name": "gguf-run",
@@ -20,24 +23,6 @@
     ]
   },
   "checkpoints": [
-    {
-      "agent": "kilo:t3",
-      "checklists": "passed",
-      "description": "[2/2] 6/6 AIKit gates passed (51 tests in 0.7s); applied CLI/TUI audit fixes",
-      "files_affected": [],
-      "phase": "phase 4",
-      "phase_num": 4,
-      "status": "in_progress",
-      "task_id": "T17",
-      "timestamp": 1797415817.31328,
-      "timestamp_str": "2026-12-16 13:10:17",
-      "workspaces": [
-        {
-          "name": "gguf-run",
-          "path": "projects/gguf-run"
-        }
-      ]
-    },
     {
       "agent": "kilo:t3",
       "delivery": {
@@ -408,6 +393,29 @@
       "task_id": "T23",
       "timestamp": 1797578454.32499,
       "timestamp_str": "2026-12-18 10:20:54"
+    },
+    {
+      "agent": "kilo:t3",
+      "description": "Apply client-sync/config/settings review fixes: fix UnboundLocalError installing into existing opencode config without providers block; disclose JSONC/BOM rewrites; quarantine corrupt config and add format_version + .bak + unknown-key preservation; shared validation module for host/context/port/alias/loopback with ASCII-digit parsing; bracket IPv6 baseURLs/URLs and flag endpoint mismatch + duplicate aliases in status with mtime cache; validate CLI --host/--alias and skip missing --save-dir folders; settings menu accepts bare IPv6/host-only/port-only input, validates aliases, prunes renamed alias, keeps prior engine on bad wizard path, shows Unchanged notices; GUI Settings Link saves before linking; 14 new tests",
+      "files_affected": [],
+      "impact_assessment": {
+        "benefits": "Fresh/blank OpenCode configs install without crashing, corrupt or newer configs are never silently overwritten, IPv6 links produce valid URLs, status surfaces mismatch/duplicate/read errors, CLI/settings validation is consistent and Unicode digits no longer crash",
+        "mitigation": "all changes confined to gguf-run Python modules and tests; 112 unit tests pass; 6/6 AIKit gates pass before commit",
+        "risks": "contract: config.json gains format_version and .bak on save; invalid stored host/alias/ctx are normalized on load; --host/--alias/--gpu-layers validated; settings menu accepts bare IPv6/host-only/port-only endpoint input; opencode status uses mtime cache and endpoint_mismatch flag; dependency: none; concurrency: status cache guarded by a lock; state: config _extra preserves unknown keys, GUI initial_values reset after save",
+        "why": "Apply verified findings from the GGUF-Run client-sync, config and settings-menu review subagent"
+      },
+      "phase": "phase 2",
+      "phase_num": 2,
+      "status": "in_progress",
+      "task_id": "T24",
+      "timestamp": 1797580428.24012,
+      "timestamp_str": "2026-12-18 10:53:48",
+      "workspaces": [
+        {
+          "name": "gguf-run",
+          "path": "projects/gguf-run"
+        }
+      ]
     }
   ],
   "version": 1
